@@ -254,6 +254,105 @@ function computeDecelTypeDefaults(
   return {}
 }
 
+// ── Modo Asistido: genera una propuesta de trazado a partir de
+// descriptores clínicos de alto nivel ───────────────────────
+// Determinista: los mismos parámetros siempre producen el mismo resultado
+// (sin Math.random, igual que el resto del motor). El operador recibe esta
+// propuesta ya cargada en modo Manual y puede seguir ajustándola con las
+// herramientas de siempre.
+type VarBand = 'ausente' | 'minima' | 'normal' | 'marcada'
+type AccelBand = 'ninguna' | 'ocasionales' | 'frecuentes' | 'reactivo'
+type ContrIntensidad = 'normal' | 'intensa'
+type DecelSeveridad = 'leve' | 'moderada' | 'severa'
+type DecelFrecuencia = 'todas' | 'cada2da' | 'primera'
+
+interface AssistedParams {
+  duration: number
+  baseline: number
+  varBand: VarBand
+  accelBand: AccelBand
+  contrFreq10: number        // contracciones por 10 min
+  contrIntensidad: ContrIntensidad
+  decelType: Decel['type'] | 'ninguna'
+  decelSeveridad: DecelSeveridad
+  decelFrecuencia: DecelFrecuencia
+}
+
+const VAR_BAND_VALUES: Record<VarBand, { varAmp: number; stv: number }> = {
+  ausente: { varAmp: 1,    stv: 0.10 },
+  minima:  { varAmp: 3.5,  stv: 0.25 },
+  normal:  { varAmp: 14,   stv: 0.35 },
+  marcada: { varAmp: 35,   stv: 0.55 },
+}
+const DECEL_SEVERIDAD_DEPTH: Record<DecelSeveridad, number> = { leve: 20, moderada: 35, severa: 55 }
+const isRegla60 = (t: Decel['type']) =>
+  t === 'variableComplicatedDuration' || t === 'variableComplicatedDepth' || t === 'variableComplicatedAmplitude'
+
+function round1(n: number) { return parseFloat(n.toFixed(1)) }
+
+function buildAssistedContractions(duration: number, freq10: number, intensidad: ContrIntensidad): Contraction[] {
+  const spacing = 10 / Math.max(0.5, freq10)
+  const amplitude = intensidad === 'intensa' ? 85 : 60
+  const out: Contraction[] = []
+  for (let t = spacing / 2; t < duration - 0.3; t += spacing) out.push({ time: round1(t), duration: 0.8, amplitude })
+  return out
+}
+
+function buildAssistedAccels(duration: number, band: AccelBand): Accel[] {
+  if (band === 'ninguna') return []
+  const out: Accel[] = []
+  if (band === 'reactivo') {
+    // Criterio NST: al menos 2 aceleraciones ≥15 lpm/≥15s en 20 min.
+    for (let block = 0; block < duration; block += 20) {
+      ;[block + 5, block + 13].forEach(t => { if (t < duration - 0.5) out.push({ time: round1(t), amplitude: 16, duration: 20 }) })
+    }
+    return out
+  }
+  const spacing = band === 'frecuentes' ? 4 : 10
+  const amplitude = band === 'frecuentes' ? 18 : 16
+  for (let t = spacing / 2; t < duration - 0.5; t += spacing) out.push({ time: round1(t), amplitude, duration: 20 })
+  return out
+}
+
+function placeAssistedDecel(
+  type: Decel['type'], contraction: Contraction, depth: number,
+  index: number, decelsSoFar: Decel[], contractions: Contraction[], segments: Segment[]
+): Decel {
+  const base: Decel = { type, time: contraction.time, depth, duration: 45 }
+  if (type === 'early' || type === 'late') {
+    return { ...base, ...computeDecelTypeDefaults(type, base, index, decelsSoFar, contractions, segments) }
+  }
+  if (isRegla60(type)) {
+    const guess: Decel = { ...base, time: round1(contraction.time - 10 / 60) }
+    return { ...guess, ...computeDecelTypeDefaults(type, guess, index, decelsSoFar, contractions, segments) }
+  }
+  if (type === 'prolonged') {
+    return { ...base, time: contraction.time, ...computeDecelTypeDefaults('prolonged', base, index, decelsSoFar, contractions, segments) }
+  }
+  // 'variable' | 'variableShoulders': onset por defecto 8s → nadir ≈ acmé
+  return { ...base, time: Math.max(0.1, round1(contraction.time - 8 / 60)) }
+}
+
+function generateAssistedProposal(p: AssistedParams): {
+  segments: Segment[]; accels: Accel[]; decels: Decel[]; contractions: Contraction[]; tocoSegments: TocoSegment[]
+} {
+  const v = VAR_BAND_VALUES[p.varBand]
+  const segments: Segment[] = [{ id: 0, time: 0, baseline: p.baseline, varAmp: v.varAmp, stv: v.stv, artifact: 0 }]
+  const tocoSegments: TocoSegment[] = [{ id: 0, time: 0, tone: 10, noise: 20, artifact: 0 }]
+  const contractions = buildAssistedContractions(p.duration, p.contrFreq10, p.contrIntensidad)
+  const accels = buildAssistedAccels(p.duration, p.accelBand)
+
+  const decels: Decel[] = []
+  if (p.decelType !== 'ninguna') {
+    const depth = isRegla60(p.decelType) ? DECEL_SEVERIDAD_DEPTH.moderada : DECEL_SEVERIDAD_DEPTH[p.decelSeveridad]
+    const matching = contractions.filter((_, i) =>
+      p.decelFrecuencia === 'todas' ? true : p.decelFrecuencia === 'cada2da' ? i % 2 === 0 : i === 0)
+    matching.forEach((c, i) => decels.push(placeAssistedDecel(p.decelType as Decel['type'], c, depth, i, decels, contractions, segments)))
+  }
+
+  return { segments, accels, decels, contractions, tocoSegments }
+}
+
 // ── Waveform utils ────────────────────────────────────────
 // Modelo de variabilidad de dos componentes, calibrado contra papel real (1 cm/min):
 //   - slow  = ondulación lenta (variabilidad a largo plazo, LTV)
@@ -1012,6 +1111,103 @@ function NumberInput({ label, value, min, max, step, onChange }: {
   )
 }
 
+// ── SelectField (selector categórico genérico) ─────────────
+function SelectField<T extends string>({ label, value, options, onChange }: {
+  label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void
+}) {
+  const U = useUI()
+  return (
+    <div className="mb-2.5">
+      <label className="text-[10px] block mb-1" style={{ color: U.textFaint }}>{label}</label>
+      <select
+        value={value}
+        onChange={ev => onChange(ev.target.value as T)}
+        className="w-full text-xs rounded-md px-2 py-1.5 outline-none border"
+        style={{ background: U.selectBg, borderColor: U.inputBorder, color: U.inputText }}
+      >
+        {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </div>
+  )
+}
+
+// ── AssistedPanel (modo Asistido) ──────────────────────────
+function AssistedPanel({ onGenerate, hasExistingWork }: {
+  onGenerate: (p: AssistedParams) => void; hasExistingWork: boolean
+}) {
+  const U = useUI()
+  const [p, setP] = useState<AssistedParams>({
+    duration: 20, baseline: 140, varBand: 'normal', accelBand: 'ocasionales',
+    contrFreq10: 3, contrIntensidad: 'normal',
+    decelType: 'late', decelSeveridad: 'moderada', decelFrecuencia: 'todas',
+  })
+  const set = <K extends keyof AssistedParams>(k: K, v: AssistedParams[K]) => setP(prev => ({ ...prev, [k]: v }))
+
+  return (
+    <div className="flex-1 px-3.5 py-3 overflow-y-auto">
+      <p className="text-[10px] mb-3" style={{ color: U.textFaint }}>
+        Describe el caso a alto nivel; el motor arma una propuesta que después puedes ajustar con las herramientas manuales de siempre.
+      </p>
+
+      <SectionTitle>Trazado</SectionTitle>
+      <Slider label="Duración" value={p.duration} min={5} max={40} unit="min" onChange={v => set('duration', v)} />
+      <Slider label="FCF Basal" value={p.baseline} min={60} max={210} unit="lpm" color="#6EE7FF" onChange={v => set('baseline', v)} />
+      <SelectField label="Variabilidad" value={p.varBand} onChange={v => set('varBand', v)} options={[
+        { value: 'ausente', label: 'Ausente' }, { value: 'minima', label: 'Mínima' },
+        { value: 'normal', label: 'Normal' }, { value: 'marcada', label: 'Marcada' },
+      ]} />
+      <SelectField label="Aceleraciones" value={p.accelBand} onChange={v => set('accelBand', v)} options={[
+        { value: 'ninguna', label: 'Ninguna' }, { value: 'ocasionales', label: 'Ocasionales (~1 cada 10 min)' },
+        { value: 'frecuentes', label: 'Frecuentes (~1 cada 4 min)' }, { value: 'reactivo', label: 'Reactivo (criterio NST)' },
+      ]} />
+
+      <SectionTitle color="#f59e0b">Contracciones</SectionTitle>
+      <Slider label="Frecuencia" value={p.contrFreq10} min={1} max={6} unit="en 10 min" color="#f59e0b"
+        note={p.contrFreq10 >= 5 ? 'Taquisistolia' : undefined}
+        onChange={v => set('contrFreq10', v)} />
+      <SelectField label="Intensidad" value={p.contrIntensidad} onChange={v => set('contrIntensidad', v)} options={[
+        { value: 'normal', label: 'Normal' }, { value: 'intensa', label: 'Intensa' },
+      ]} />
+
+      <SectionTitle color="#a78bfa">Desaceleraciones</SectionTitle>
+      <SelectField label="Tipo" value={p.decelType} onChange={v => set('decelType', v)} options={[
+        { value: 'ninguna', label: 'Ninguna' },
+        { value: 'variable', label: 'Barorreceptora simple' },
+        { value: 'variableComplicatedDuration', label: 'Barorreceptora complicada — duración ≥60s' },
+        { value: 'variableComplicatedDepth', label: 'Barorreceptora complicada — nadir ≤60 lpm' },
+        { value: 'variableComplicatedAmplitude', label: 'Barorreceptora complicada — amplitud ≥60 lpm' },
+        { value: 'variableShoulders', label: 'Barorreceptora con hombros' },
+        { value: 'late', label: 'Tardía (quimiorreceptora)' },
+        { value: 'early', label: 'Precoz (espejo)' },
+        { value: 'prolonged', label: 'Prolongada' },
+      ]} />
+      {p.decelType !== 'ninguna' && !isRegla60(p.decelType as Decel['type']) && (
+        <SelectField label="Severidad" value={p.decelSeveridad} onChange={v => set('decelSeveridad', v)} options={[
+          { value: 'leve', label: 'Leve' }, { value: 'moderada', label: 'Moderada' }, { value: 'severa', label: 'Severa' },
+        ]} />
+      )}
+      {p.decelType !== 'ninguna' && (
+        <SelectField label="Frecuencia de aparición" value={p.decelFrecuencia} onChange={v => set('decelFrecuencia', v)} options={[
+          { value: 'todas', label: 'En todas las contracciones' },
+          { value: 'cada2da', label: 'Cada 2ª contracción' },
+          { value: 'primera', label: 'Solo la primera' },
+        ]} />
+      )}
+
+      {hasExistingWork && (
+        <p className="text-[10px] mt-3 mb-1" style={{ color: '#f59e0b' }}>
+          ⚠ Esto va a reemplazar el trazado que ya tienes armado.
+        </p>
+      )}
+      <button
+        onClick={() => onGenerate(p)}
+        className="w-full py-2.5 rounded-lg text-white text-xs font-semibold transition-colors mt-2"
+        style={{ background: U.exportPrimaryBg }}
+      >Generar propuesta</button>
+    </div>
+  )
+}
+
 // ── SectionTitle ──────────────────────────────────────────
 function SectionTitle({ children, color }: { children: React.ReactNode; color?: string }) {
   const U = useUI()
@@ -1264,7 +1460,7 @@ export default function App() {
   const [activeTocoSegId, setActiveTocoSegId] = useState(0)
   const [paper,         setPaper]         = useState(true)
   const [darkUI,        setDarkUI]        = useState(false)
-  const [sidebarTab,    setSidebarTab]    = useState<'trazado' | 'accels' | 'decels' | 'contracciones'>('trazado')
+  const [sidebarTab,    setSidebarTab]    = useState<'asistido' | 'trazado' | 'accels' | 'decels' | 'contracciones'>('trazado')
   const [showSplash,     setShowSplash]     = useState(true)
   const [splashVisible,  setSplashVisible]  = useState(true)
 
@@ -1411,6 +1607,7 @@ export default function App() {
         {/* Tabs */}
         <div className="flex border-b" style={{ borderColor: U.border }}>
           {([
+            { key: 'asistido',      label: 'Asistido' },
             { key: 'trazado',       label: 'Trazado' },
             { key: 'accels',        label: `Acel. (${accels.length})` },
             { key: 'decels',        label: `Desac. (${decels.length})` },
@@ -1428,6 +1625,25 @@ export default function App() {
             >{tab.label}</button>
           ))}
         </div>
+
+        {/* ── Asistido tab ── */}
+        {sidebarTab === 'asistido' && (
+          <AssistedPanel
+            hasExistingWork={segments.length > 1 || decels.length > 0 || accels.length > 0 || contractions.length > 0}
+            onGenerate={params => {
+              const proposal = generateAssistedProposal(params)
+              setSegments(proposal.segments)
+              setActiveSegId(0)
+              setAccels(proposal.accels)
+              setDecels(proposal.decels)
+              setContractions(proposal.contractions)
+              setTocoSegments(proposal.tocoSegments)
+              setActiveTocoSegId(0)
+              setDuration(params.duration)
+              setSidebarTab('trazado')
+            }}
+          />
+        )}
 
         {/* ── Trazado tab ── */}
         {sidebarTab === 'trazado' && (
