@@ -231,15 +231,16 @@ function computeDecelTypeDefaults(
     // Enganche por posición: la N-ésima precoz/tardía (contando solo las de
     // su mismo tipo que ya existan antes que ella en la lista) se alinea con
     // la N-ésima contracción. Precoz → nadir coincide con el acmé. Tardía
-    // (quimiorreceptora) → nadir 1 min después del acmé. Con caída y
-    // recuperación por defecto de 1 min cada una, el inicio queda en
-    // (nadir − 1 min).
+    // (quimiorreceptora) → nadir 1 min después del acmé. Por defecto duran
+    // 50s con 40 lpm de profundidad; como la caída es siempre la mitad de la
+    // duración, el inicio queda en (nadir − 25s).
+    const EARLY_LATE_DURATION = 50
     const rank = decels.slice(0, index).filter(d => d.type === newType).length
     const c = contractions[rank]
-    const overrides: Partial<Decel> = { duration: 120 }
+    const overrides: Partial<Decel> = { duration: EARLY_LATE_DURATION, depth: 40 }
     if (c) {
       const nadirTime = newType === 'early' ? c.time : c.time + 1
-      overrides.time = Math.max(0.1, parseFloat((nadirTime - 1).toFixed(2)))
+      overrides.time = Math.max(0.1, parseFloat((nadirTime - EARLY_LATE_DURATION / 2 / 60).toFixed(2)))
     }
     return overrides
   }
@@ -264,7 +265,9 @@ type VarBand = 'ausente' | 'minima' | 'normal' | 'marcada'
 type AccelBand = 'ninguna' | 'ocasionales' | 'frecuentes' | 'reactivo'
 type ContrIntensidad = 'normal' | 'intensa'
 type DecelSeveridad = 'leve' | 'moderada' | 'severa'
-type DecelFrecuencia = 'todas' | 'cada2da' | 'primera'
+// Intermitentes: en <50% de las contracciones (1 de cada 3).
+// Recurrentes: en >50% (todas).
+type DecelFrecuencia = 'recurrentes' | 'intermitentes'
 
 interface AssistedParams {
   duration: number
@@ -285,6 +288,9 @@ const VAR_BAND_VALUES: Record<VarBand, { varAmp: number; stv: number }> = {
   marcada: { varAmp: 35,   stv: 0.55 },
 }
 const DECEL_SEVERIDAD_DEPTH: Record<DecelSeveridad, number> = { leve: 20, moderada: 35, severa: 55 }
+// Precoz/tardía: "moderada" coincide con su profundidad por defecto (40 lpm).
+const severityDepth = (type: Decel['type'], sev: DecelSeveridad) =>
+  (type === 'early' || type === 'late') && sev === 'moderada' ? 40 : DECEL_SEVERIDAD_DEPTH[sev]
 const isRegla60 = (t: Decel['type']) =>
   t === 'variableComplicatedDuration' || t === 'variableComplicatedDepth' || t === 'variableComplicatedAmplitude'
 
@@ -298,36 +304,39 @@ function buildAssistedContractions(duration: number, freq10: number, intensidad:
   return out
 }
 
+// Amplitud por defecto de una aceleración (todos los modos).
+const ACCEL_DEFAULT_AMPLITUDE = 40
+
 function buildAssistedAccels(duration: number, band: AccelBand): Accel[] {
   if (band === 'ninguna') return []
   const out: Accel[] = []
   if (band === 'reactivo') {
     // Criterio NST: al menos 2 aceleraciones ≥15 lpm/≥15s en 20 min.
     for (let block = 0; block < duration; block += 20) {
-      ;[block + 5, block + 13].forEach(t => { if (t < duration - 0.5) out.push({ time: round1(t), amplitude: 16, duration: 20 }) })
+      ;[block + 5, block + 13].forEach(t => { if (t < duration - 0.5) out.push({ time: round1(t), amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: 20 }) })
     }
     return out
   }
+  // La primera siempre en el min 5; el espaciado entre las siguientes lo da la banda.
   const spacing = band === 'frecuentes' ? 4 : 10
-  const amplitude = band === 'frecuentes' ? 18 : 16
-  for (let t = spacing / 2; t < duration - 0.5; t += spacing) out.push({ time: round1(t), amplitude, duration: 20 })
+  for (let t = 5; t < duration - 0.5; t += spacing) out.push({ time: round1(t), amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: 20 })
   return out
 }
 
-function placeAssistedDecel(
-  type: Decel['type'], contraction: Contraction, depth: number,
-  index: number, decelsSoFar: Decel[], contractions: Contraction[], segments: Segment[]
-): Decel {
+function placeAssistedDecel(type: Decel['type'], contraction: Contraction, depth: number, segments: Segment[]): Decel {
   const base: Decel = { type, time: contraction.time, depth, duration: 45 }
   if (type === 'early' || type === 'late') {
-    return { ...base, ...computeDecelTypeDefaults(type, base, index, decelsSoFar, contractions, segments) }
+    // Se le pasa solo SU contracción, para que el enganche por posición
+    // apunte a ella y no a la N-ésima de la lista completa. La severidad
+    // elegida manda sobre la profundidad por defecto (40 lpm).
+    return { ...base, ...computeDecelTypeDefaults(type, base, 0, [], [contraction], segments), depth }
   }
   if (isRegla60(type)) {
     const guess: Decel = { ...base, time: round1(contraction.time - 10 / 60) }
-    return { ...guess, ...computeDecelTypeDefaults(type, guess, index, decelsSoFar, contractions, segments) }
+    return { ...guess, ...computeDecelTypeDefaults(type, guess, 0, [], [contraction], segments) }
   }
   if (type === 'prolonged') {
-    return { ...base, time: contraction.time, ...computeDecelTypeDefaults('prolonged', base, index, decelsSoFar, contractions, segments) }
+    return { ...base, time: contraction.time, ...computeDecelTypeDefaults('prolonged', base, 0, [], [contraction], segments) }
   }
   // 'variable' | 'variableShoulders': onset por defecto 8s → nadir ≈ acmé
   return { ...base, time: Math.max(0.1, round1(contraction.time - 8 / 60)) }
@@ -344,10 +353,10 @@ function generateAssistedProposal(p: AssistedParams): {
 
   const decels: Decel[] = []
   if (p.decelType !== 'ninguna') {
-    const depth = isRegla60(p.decelType) ? DECEL_SEVERIDAD_DEPTH.moderada : DECEL_SEVERIDAD_DEPTH[p.decelSeveridad]
-    const matching = contractions.filter((_, i) =>
-      p.decelFrecuencia === 'todas' ? true : p.decelFrecuencia === 'cada2da' ? i % 2 === 0 : i === 0)
-    matching.forEach((c, i) => decels.push(placeAssistedDecel(p.decelType as Decel['type'], c, depth, i, decels, contractions, segments)))
+    const type = p.decelType
+    const depth = isRegla60(type) ? DECEL_SEVERIDAD_DEPTH.moderada : severityDepth(type, p.decelSeveridad)
+    const matching = contractions.filter((_, i) => p.decelFrecuencia === 'recurrentes' || i % 3 === 0)
+    matching.forEach(c => decels.push(placeAssistedDecel(type, c, depth, segments)))
   }
 
   return { segments, accels, decels, contractions, tocoSegments }
@@ -1139,7 +1148,7 @@ function AssistedPanel({ onGenerate, hasExistingWork }: {
   const [p, setP] = useState<AssistedParams>({
     duration: 20, baseline: 140, varBand: 'normal', accelBand: 'ocasionales',
     contrFreq10: 3, contrIntensidad: 'normal',
-    decelType: 'late', decelSeveridad: 'moderada', decelFrecuencia: 'todas',
+    decelType: 'late', decelSeveridad: 'moderada', decelFrecuencia: 'recurrentes',
   })
   const set = <K extends keyof AssistedParams>(k: K, v: AssistedParams[K]) => setP(prev => ({ ...prev, [k]: v }))
 
@@ -1188,9 +1197,8 @@ function AssistedPanel({ onGenerate, hasExistingWork }: {
       )}
       {p.decelType !== 'ninguna' && (
         <SelectField label="Frecuencia de aparición" value={p.decelFrecuencia} onChange={v => set('decelFrecuencia', v)} options={[
-          { value: 'todas', label: 'En todas las contracciones' },
-          { value: 'cada2da', label: 'Cada 2ª contracción' },
-          { value: 'primera', label: 'Solo la primera' },
+          { value: 'recurrentes', label: 'Recurrentes (>50% de las contracciones)' },
+          { value: 'intermitentes', label: 'Intermitentes (<50% de las contracciones)' },
         ]} />
       )}
 
@@ -1742,7 +1750,12 @@ export default function App() {
               />
             ))}
             <button
-              onClick={() => setAccels(a => [...a, { time: parseFloat((duration * 0.3).toFixed(1)), amplitude: 20, duration: 30 }])}
+              onClick={() => setAccels(a => {
+                // Primera en el min 5; cada siguiente, 5 min después de la anterior.
+                const nextTime = a.length === 0 ? 5 : a[a.length - 1].time + 5
+                const time = parseFloat(Math.min(nextTime, duration - 0.5).toFixed(1))
+                return [...a, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: 30 }]
+              })}
               className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-emerald-500 hover:text-emerald-500 transition-colors mt-1"
               style={{ borderColor: U.dashed, color: U.textMuted }}
             >+ Agregar aceleración</button>
