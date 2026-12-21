@@ -1480,6 +1480,55 @@ function YAxis({ paper }: { paper: boolean }) {
 // brillo y, debajo, un trazado CTG (FCF cian + TOCO ámbar) se "dibuja"
 // solo (stroke-dasharray con pathLength=1, cross-browser sin medir el
 // path real). Se desvanece a los ~1.7s dejando ver el editor.
+// ── Bienvenida: punto de entrada al abrir la app ───────────
+function WelcomeScreen({ onAssisted, onBlank, onImport }: {
+  onAssisted: () => void; onBlank: () => void; onImport: () => void
+}) {
+  const U = useUI()
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onBlank() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onBlank])
+
+  const options = [
+    { icon: '✦', title: 'Crear desde una descripción', desc: 'Eliges basal, variabilidad, contracciones y tipo de desaceleración; el motor arma el trazado y después lo ajustas.', onClick: onAssisted, primary: true },
+    { icon: '✎', title: 'Empezar en blanco', desc: 'Abres un trazado normal vacío y agregas cada elemento a mano.', onClick: onBlank, primary: false },
+    { icon: '↑', title: 'Importar un caso', desc: 'Cargas un archivo JSON exportado antes para seguir trabajándolo.', onClick: onImport, primary: false },
+  ]
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, zIndex: 40, display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: 'rgba(15,23,42,0.55)', padding: 16 }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="welcome-title"
+        className="w-full rounded-2xl border shadow-2xl" style={{ maxWidth: 520, background: U.panelBg, borderColor: U.borderStrong, padding: 28 }}>
+        <div className="flex items-center gap-3 mb-2">
+          <img src="/logo-icon.png" alt="" width={36} height={36} style={{ borderRadius: 8 }} />
+          <h1 id="welcome-title" className="text-lg font-bold" style={{ color: U.headerText }}>
+            CTG <span style={{ color: U.accent }}>Creator</span>
+          </h1>
+        </div>
+        <p className="text-sm mb-5" style={{ color: U.textMuted }}>
+          Crea trazados de cardiotocografía para docencia y simulación clínica. ¿Cómo quieres empezar?
+        </p>
+        <div className="flex flex-col gap-2.5">
+          {options.map(o => (
+            <button key={o.title} onClick={o.onClick}
+              className="flex items-start gap-3 text-left rounded-xl border px-4 py-3 transition-colors"
+              style={{ borderColor: o.primary ? U.accent : U.borderStrong, background: o.primary ? U.segActiveBg : U.cardBg }}>
+              <span className="text-lg leading-none mt-0.5" style={{ color: U.accent, width: 20, textAlign: 'center' }}>{o.icon}</span>
+              <span>
+                <span className="block text-sm font-semibold" style={{ color: U.headerText }}>{o.title}</span>
+                <span className="block text-[12px] mt-0.5" style={{ color: U.textMuted }}>{o.desc}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function SplashScreen({ visible }: { visible: boolean }) {
   // Estilos de layout inline (no clases Tailwind): este overlay debe cubrir
   // la pantalla siempre, incluso si el CDN de Tailwind tarda en cargar o falla.
@@ -1552,6 +1601,8 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   const [caseName, setCaseName] = useState('')
+  const [showWelcome, setShowWelcome] = useState(true)
+  const closeWelcomeBlank = useCallback(() => { setSidebarTab('trazado'); setShowWelcome(false) }, [])
   const activeSeg = segments.find(s => s.id === activeSegId) ?? segments[0]
   const activeTocoSeg = tocoSegments.find(s => s.id === activeTocoSegId) ?? tocoSegments[0]
 
@@ -1670,6 +1721,7 @@ export default function App() {
       setTocoSegments(c.tocoSegments); setActiveTocoSegId(c.tocoSegments[0].id)
       setAccels(c.accels); setDecels(c.decels); setContractions(c.contractions)
       setCaseName(c.name ?? file.name.replace(/\.json$/i, ''))
+      setShowWelcome(false)
       setSidebarTab('trazado')
     })
   }
@@ -1696,6 +1748,13 @@ export default function App() {
   return (
     <UICtx.Provider value={U}>
     {showSplash && <SplashScreen visible={splashVisible} />}
+    {showWelcome && (
+      <WelcomeScreen
+        onAssisted={() => { setSidebarTab('asistido'); setShowWelcome(false) }}
+        onBlank={closeWelcomeBlank}
+        onImport={() => importInputRef.current?.click()}
+      />
+    )}
     <div className="flex h-screen overflow-hidden" style={{ background: U.appBg }}>
 
       {/* ── SIDEBAR ── */}
