@@ -296,11 +296,18 @@ const isRegla60 = (t: Decel['type']) =>
 
 function round1(n: number) { return parseFloat(n.toFixed(1)) }
 
+// Valores por defecto de una contracción (todos los modos).
+const CONTR_FIRST_TIME = 1          // minuto de la primera
+const CONTR_DEFAULT_DURATION = 0.5  // min
+const CONTR_DEFAULT_AMPLITUDE = 75  // mmHg
+
 function buildAssistedContractions(duration: number, freq10: number, intensidad: ContrIntensidad): Contraction[] {
   const spacing = 10 / Math.max(0.5, freq10)
-  const amplitude = intensidad === 'intensa' ? 85 : 60
+  const amplitude = intensidad === 'intensa' ? 85 : CONTR_DEFAULT_AMPLITUDE
   const out: Contraction[] = []
-  for (let t = spacing / 2; t < duration - 0.3; t += spacing) out.push({ time: round1(t), duration: 0.8, amplitude })
+  for (let t = CONTR_FIRST_TIME; t < duration - 0.3; t += spacing) {
+    out.push({ time: round1(t), duration: CONTR_DEFAULT_DURATION, amplitude })
+  }
   return out
 }
 
@@ -1963,8 +1970,8 @@ export default function App() {
             ))}
             <button
               onClick={() => setContractions(c => {
-                const nextTime = c.length === 0 ? 2 : c[c.length - 1].time + 2
-                return [...c, { time: Math.min(nextTime, duration - 0.5), duration: 0.8, amplitude: 80 }]
+                const nextTime = c.length === 0 ? CONTR_FIRST_TIME : c[c.length - 1].time + 2
+                return [...c, { time: Math.min(nextTime, duration - 0.5), duration: CONTR_DEFAULT_DURATION, amplitude: CONTR_DEFAULT_AMPLITUDE }]
               })}
               className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-amber-500 hover:text-amber-500 transition-colors mt-1"
               style={{ borderColor: U.dashed, color: U.textMuted }}
