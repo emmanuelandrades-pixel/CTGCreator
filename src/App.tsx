@@ -112,7 +112,9 @@ interface CTGConfig {
   paper: boolean             // estilo papel real (true) o pantalla oscura (false)
   tocoSegments: TocoSegment[]
   activeTocoSegTime: number
+  highlight?: Highlight | null // franja que marca el elemento seleccionado (solo en pantalla)
 }
+interface Highlight { t0: number; t1: number; zone: 'fhr' | 'toco'; color: string }
 
 // ── Maths ─────────────────────────────────────────────────
 const hash       = (n: number) => { const s = Math.sin(n * 12.9898) * 43758.5453; return (s - Math.floor(s)) - 0.5 }
@@ -431,6 +433,59 @@ function caseFileName(name: string, ext: string) {
   return `${clean || 'trazado-ctg'}.${ext}`
 }
 
+// ── Selección de elementos en el trazado ──────────────────
+type ElementKind = 'decel' | 'accel' | 'contr'
+interface Selection { kind: ElementKind; index: number; source: 'trace' | 'card' }
+
+const DECEL_SHORT_NAME: Record<Decel['type'], string> = {
+  variable: 'Barorreceptora simple',
+  variableComplicated: 'Barorreceptora complicada',
+  variableComplicatedDuration: 'Barorreceptora complicada (duración)',
+  variableComplicatedDepth: 'Barorreceptora complicada (nadir)',
+  variableComplicatedAmplitude: 'Barorreceptora complicada (amplitud)',
+  variableShoulders: 'Barorreceptora con hombros',
+  late: 'Tardía', early: 'Precoz', prolonged: 'Prolongada',
+}
+
+// Minutos que ocupa cada elemento en el trazado (para ubicarlo y resaltarlo).
+function elementSpan(kind: ElementKind, el: Decel | Accel | Contraction): [number, number] {
+  if (kind === 'contr') {
+    const c = el as Contraction
+    const half = Math.max(c.duration, 0.4) // la gaussiana se ve ~±1 duración alrededor del acmé
+    return [c.time - half, c.time + half]
+  }
+  if (kind === 'accel') { const a = el as Accel; return [a.time, a.time + a.duration / 60] }
+  const d = el as Decel
+  const pre = d.type === 'variableShoulders' ? 14 / 60 : 0
+  return [d.time - pre, d.time + d.duration / 60]
+}
+
+// Busca el elemento bajo el minuto t de la zona clickeada (FCF: desaceleraciones y
+// aceleraciones; TOCO: contracciones). Si hay varios, gana el de centro más cercano.
+function hitTestElement(
+  t: number, zone: 'fhr' | 'toco', decels: Decel[], accels: Accel[], contractions: Contraction[]
+): { kind: ElementKind; index: number } | null {
+  const TOL = 0.1
+  const lists: [ElementKind, (Decel | Accel | Contraction)[]][] =
+    zone === 'fhr' ? [['decel', decels], ['accel', accels]] : [['contr', contractions]]
+  let best: { kind: ElementKind; index: number; dist: number } | null = null
+  for (const [kind, list] of lists) {
+    list.forEach((el, index) => {
+      const [a, b] = elementSpan(kind, el)
+      if (t < a - TOL || t > b + TOL) return
+      const dist = Math.abs(t - (a + b) / 2)
+      if (!best || dist < best.dist) best = { kind, index, dist }
+    })
+  }
+  return best ? { kind: best.kind, index: best.index } : null
+}
+
+function elementLabel(kind: ElementKind, index: number, decels: Decel[]) {
+  if (kind === 'decel') return `Desaceleración #${index + 1} · ${DECEL_SHORT_NAME[decels[index].type]}`
+  if (kind === 'accel') return `Aceleración #${index + 1}`
+  return `Contracción #${index + 1}`
+}
+
 // ── Waveform utils ────────────────────────────────────────
 // Modelo de variabilidad de dos componentes, calibrado contra papel real (1 cm/min):
 //   - slow  = ondulación lenta (variabilidad a largo plazo, LTV)
@@ -701,7 +756,7 @@ function tocoSignalLost(t: number, level: number) {
 
 // ── Draw CTG ──────────────────────────────────────────────
 function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
-  const { segments, accels, duration, decels, contractions, activeSegTime, paper, tocoSegments, activeTocoSegTime } = config
+  const { segments, accels, duration, decels, contractions, activeSegTime, paper, tocoSegments, activeTocoSegTime, highlight } = config
   const th = theme(paper)
   const W = Math.round(duration * PX_PER_MIN)
   canvas.width  = W
@@ -774,6 +829,14 @@ function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
     ctx.fillRect(xr - 28, TOCO_BOTTOM - 11, 28, 11)
     ctx.fillStyle = th.tocoLabel
     ctx.fillText(unit, xr - 4, TOCO_BOTTOM - 2)
+  }
+
+  // Elemento seleccionado desde el panel: franja suave sobre su zona
+  if (highlight) {
+    const x0 = Math.max(0, highlight.t0 * PX_PER_MIN), x1 = Math.min(W, highlight.t1 * PX_PER_MIN)
+    const [y0, y1] = highlight.zone === 'fhr' ? [FHR_TOP, FHR_BOTTOM] : [TOCO_TOP - 6, TOCO_BOTTOM]
+    ctx.fillStyle = highlight.color
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
   }
 
   // Segment markers
@@ -1297,9 +1360,10 @@ function SectionTitle({ children, color }: { children: React.ReactNode; color?: 
 }
 
 // ── DecelCard ─────────────────────────────────────────────
-function DecelCard({ decel, index, decels, contractions, segments, onChange, onRemove, onDuplicate }: {
+function DecelCard({ decel, index, decels, contractions, segments, onChange, onRemove, onDuplicate, selected, onSelect }: {
   decel: Decel; index: number; decels: Decel[]; contractions: Contraction[]; segments: Segment[]
   onChange: (d: Decel) => void; onRemove: () => void; onDuplicate: () => void
+  selected: boolean; onSelect: () => void
 }) {
   const U = useUI()
   const changeType = (newType: Decel['type']) => {
@@ -1310,17 +1374,18 @@ function DecelCard({ decel, index, decels, contractions, segments, onChange, onR
     onChange({ ...decel, onset: undefined, recovery: undefined, type: newType, ...defaults })
   }
   return (
-    <div className="rounded-lg p-3 mb-2 border" style={{ background: U.cardBg, borderColor: U.borderStrong }}>
+    <div data-card={`decel-${index}`} onClick={onSelect} className="rounded-lg p-3 mb-2 border-2 transition-colors"
+      style={{ background: U.cardBg, borderColor: selected ? '#a855f7' : U.borderStrong }}>
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs font-semibold" style={{ color: U.accent }}>Desacel. #{index + 1}</span>
         <div className="flex items-center gap-2">
           <button
-            onClick={onDuplicate}
+            onClick={ev => { ev.stopPropagation(); onDuplicate() }}
             title="Duplicar desaceleración"
             className="hover:text-cyan-500 text-xs leading-none transition-colors"
             style={{ color: U.textFaint }}
           >⧉</button>
-          <button onClick={onRemove} className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
+          <button onClick={ev => { ev.stopPropagation(); onRemove() }} className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
         </div>
       </div>
       <div className="mb-2">
@@ -1396,15 +1461,17 @@ function DecelCard({ decel, index, decels, contractions, segments, onChange, onR
 }
 
 // ── AccelCard ─────────────────────────────────────────────
-function AccelCard({ accel, index, onChange, onRemove }: {
+function AccelCard({ accel, index, onChange, onRemove, selected, onSelect }: {
   accel: Accel; index: number; onChange: (a: Accel) => void; onRemove: () => void
+  selected: boolean; onSelect: () => void
 }) {
   const U = useUI()
   return (
-    <div className="rounded-lg p-3 mb-2 border" style={{ background: U.cardBg, borderColor: U.borderStrong }}>
+    <div data-card={`accel-${index}`} onClick={onSelect} className="rounded-lg p-3 mb-2 border-2 transition-colors"
+      style={{ background: U.cardBg, borderColor: selected ? '#10b981' : U.borderStrong }}>
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs font-semibold text-emerald-500">Acel. #{index + 1}</span>
-        <button onClick={onRemove} className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
+        <button onClick={ev => { ev.stopPropagation(); onRemove() }} className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
       </div>
       <div className="grid grid-cols-3 gap-2">
         <NumberInput label="Inicio (min)"    value={accel.time}      min={0.5} max={60}  step={0.5} onChange={v => onChange({ ...accel, time: v })} />
@@ -1416,22 +1483,24 @@ function AccelCard({ accel, index, onChange, onRemove }: {
 }
 
 // ── ContractionCard ───────────────────────────────────────
-function ContractionCard({ c, index, onChange, onRemove, onDuplicate }: {
+function ContractionCard({ c, index, onChange, onRemove, onDuplicate, selected, onSelect }: {
   c: Contraction; index: number; onChange: (c: Contraction) => void; onRemove: () => void; onDuplicate: () => void
+  selected: boolean; onSelect: () => void
 }) {
   const U = useUI()
   return (
-    <div className="rounded-lg p-3 mb-2 border" style={{ background: U.cardBg, borderColor: U.borderStrong }}>
+    <div data-card={`contr-${index}`} onClick={onSelect} className="rounded-lg p-3 mb-2 border-2 transition-colors"
+      style={{ background: U.cardBg, borderColor: selected ? '#f59e0b' : U.borderStrong }}>
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs font-semibold text-amber-500">Contracción #{index + 1}</span>
         <div className="flex items-center gap-2">
           <button
-            onClick={onDuplicate}
+            onClick={ev => { ev.stopPropagation(); onDuplicate() }}
             title="Duplicar contracción"
             className="hover:text-amber-500 text-xs leading-none transition-colors"
             style={{ color: U.textFaint }}
           >⧉</button>
-          <button onClick={onRemove} className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
+          <button onClick={ev => { ev.stopPropagation(); onRemove() }} className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
         </div>
       </div>
       <div className="grid grid-cols-3 gap-2">
@@ -1603,6 +1672,49 @@ export default function App() {
   const [caseName, setCaseName] = useState('')
   const [showWelcome, setShowWelcome] = useState(true)
   const closeWelcomeBlank = useCallback(() => { setSidebarTab('trazado'); setShowWelcome(false) }, [])
+  const [selection, setSelection] = useState<Selection | null>(null)
+  const [hover, setHover] = useState<{ x: number; y: number; text: string; onElement: boolean } | null>(null)
+  const canvasScrollRef = useRef<HTMLDivElement>(null)
+
+  const elementList = (kind: ElementKind): (Decel | Accel | Contraction)[] =>
+    kind === 'decel' ? decels : kind === 'accel' ? accels : contractions
+  const selectedEl = selection ? elementList(selection.kind)[selection.index] : undefined
+  const isSelected = (kind: ElementKind, index: number) =>
+    !!selectedEl && selection!.kind === kind && selection!.index === index
+
+  // Franja en el trazado solo cuando se eligió desde la tarjeta del panel.
+  const HIGHLIGHT_COLOR: Record<ElementKind, string> = {
+    decel: 'rgba(168,85,247,0.13)', accel: 'rgba(16,185,129,0.13)', contr: 'rgba(245,158,11,0.16)',
+  }
+  const highlight: Highlight | null = selectedEl && selection!.source === 'card'
+    ? (() => {
+        const [t0, t1] = elementSpan(selection!.kind, selectedEl)
+        return { t0, t1, zone: selection!.kind === 'contr' ? 'toco' : 'fhr', color: HIGHLIGHT_COLOR[selection!.kind] }
+      })()
+    : null
+
+  const selectElement = (kind: ElementKind, index: number, source: Selection['source']) => {
+    setSelection({ kind, index, source })
+    setSidebarTab(kind === 'decel' ? 'decels' : kind === 'accel' ? 'accels' : 'contracciones')
+  }
+
+  // Al elegir en el trazado: el panel baja hasta la tarjeta.
+  // Al elegir en la tarjeta: el trazado se desplaza hasta el elemento si no está a la vista.
+  useEffect(() => {
+    if (!selection || !selectedEl) return
+    if (selection.source === 'trace') {
+      requestAnimationFrame(() => document.querySelector(`[data-card="${selection.kind}-${selection.index}"]`)
+        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+    } else {
+      const box = canvasScrollRef.current
+      if (!box) return
+      const [t0, t1] = elementSpan(selection.kind, selectedEl)
+      const x0 = AXIS_W + t0 * PX_PER_MIN, x1 = AXIS_W + t1 * PX_PER_MIN
+      if (x0 < box.scrollLeft || x1 > box.scrollLeft + box.clientWidth)
+        box.scrollTo({ left: Math.max(0, x0 - box.clientWidth / 3), behavior: 'smooth' })
+    }
+  }, [selection])
+
   const activeSeg = segments.find(s => s.id === activeSegId) ?? segments[0]
   const activeTocoSeg = tocoSegments.find(s => s.id === activeTocoSegId) ?? tocoSegments[0]
 
@@ -1613,8 +1725,9 @@ export default function App() {
       activeSegTime: activeSeg?.time ?? 0,
       paper,
       tocoSegments, activeTocoSegTime: activeTocoSeg?.time ?? 0,
+      highlight,
     })
-  }, [segments, accels, duration, decels, contractions, activeSegId, paper, tocoSegments, activeTocoSegId])
+  }, [segments, accels, duration, decels, contractions, activeSegId, paper, tocoSegments, activeTocoSegId, highlight])
 
   const updateSeg = (field: keyof Segment, value: number) => {
     setSegments(prev => prev.map(s => s.id === activeSegId ? { ...s, [field]: value } : s))
@@ -1623,13 +1736,55 @@ export default function App() {
     setTocoSegments(prev => prev.map(s => s.id === activeTocoSegId ? { ...s, [field]: value } : s))
   }
 
-  const handleCanvasClick = useCallback((ev: React.MouseEvent<HTMLDivElement>) => {
+  // Punto del trazado bajo el cursor: minuto y zona (FCF arriba, TOCO abajo).
+  const pointAt = (ev: React.MouseEvent) => {
+    const rect = canvasRef.current!.getBoundingClientRect()
+    const px = ev.clientX - rect.left, py = ev.clientY - rect.top
+    return { t: px / PX_PER_MIN, zone: (py > (FHR_BOTTOM + TOCO_TOP) / 2 ? 'toco' : 'fhr') as 'fhr' | 'toco', inside: px >= 0 && px <= rect.width }
+  }
+  const tramoAt = (t: number, zone: 'fhr' | 'toco') =>
+    (zone === 'fhr' ? segments : tocoSegments).find(s => s.time > 0 && Math.abs(s.time - t) < 0.12)
+
+  // Clic simple: abre el tramo o el elemento que haya bajo el cursor.
+  const handleCanvasClick = (ev: React.MouseEvent<HTMLDivElement>) => {
+    if (!canvasRef.current) return
+    const { t, zone, inside } = pointAt(ev)
+    if (!inside) return
+    const tramo = tramoAt(t, zone)
+    if (tramo) {
+      setSelection(null)
+      if (zone === 'fhr') { setActiveSegId(tramo.id); setSidebarTab('trazado') }
+      else { setActiveTocoSegId(tramo.id); setSidebarTab('contracciones') }
+      return
+    }
+    const hit = hitTestElement(t, zone, decels, accels, contractions)
+    if (hit) selectElement(hit.kind, hit.index, 'trace')
+    else setSelection(null)
+  }
+
+  const handleCanvasHover = (ev: React.MouseEvent<HTMLDivElement>) => {
+    if (!canvasRef.current) return
+    const { t, zone, inside } = pointAt(ev)
+    const wrap = (ev.currentTarget as HTMLDivElement).getBoundingClientRect()
+    const pos = { x: ev.clientX - wrap.left, y: ev.clientY - wrap.top }
+    if (!inside || t < 0 || t > duration) { setHover(null); return }
+    const tramo = tramoAt(t, zone)
+    if (tramo) { setHover({ ...pos, onElement: true, text: `Tramo ${zone === 'fhr' ? 'FCF' : 'TOCO'} desde min ${tramo.time.toFixed(1)} · clic para editar` }); return }
+    const hit = hitTestElement(t, zone, decels, accels, contractions)
+    setHover(hit
+      ? { ...pos, onElement: true, text: `${elementLabel(hit.kind, hit.index, decels)} · clic para editar` }
+      : { ...pos, onElement: false, text: 'Doble clic: nuevo tramo' })
+  }
+
+  // Doble clic: inicia un tramo nuevo (FCF o TOCO según la zona).
+  const handleCanvasDoubleClick = useCallback((ev: React.MouseEvent<HTMLDivElement>) => {
     if (!canvasRef.current) return
     const rect = canvasRef.current.getBoundingClientRect()
     const px   = ev.clientX - rect.left
     const py   = ev.clientY - rect.top
     const t    = parseFloat((px / PX_PER_MIN).toFixed(1))
     if (t < 0.1 || t > duration - 0.1) return
+    setSelection(null)
 
     const inTocoPanel = py > (FHR_BOTTOM + TOCO_TOP) / 2
 
@@ -1721,6 +1876,7 @@ export default function App() {
       setTocoSegments(c.tocoSegments); setActiveTocoSegId(c.tocoSegments[0].id)
       setAccels(c.accels); setDecels(c.decels); setContractions(c.contractions)
       setCaseName(c.name ?? file.name.replace(/\.json$/i, ''))
+      setSelection(null)
       setShowWelcome(false)
       setSidebarTab('trazado')
     })
@@ -1814,6 +1970,7 @@ export default function App() {
             hasExistingWork={segments.length > 1 || decels.length > 0 || accels.length > 0 || contractions.length > 0}
             onGenerate={params => {
               const proposal = generateAssistedProposal(params)
+              setSelection(null)
               setSegments(proposal.segments)
               setActiveSegId(0)
               setAccels(proposal.accels)
@@ -1835,7 +1992,7 @@ export default function App() {
             <Toggle label="Papel real (impresión)" value={paper} onChange={setPaper} />
 
             <SectionTitle color={U.accent}>Tramos FCF ({segments.length})</SectionTitle>
-            <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz clic en la zona FCF del trazado para iniciar un tramo nuevo</p>
+            <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona FCF del trazado para iniciar un tramo nuevo</p>
 
             {segments.map(seg => (
               <div
@@ -1920,7 +2077,8 @@ export default function App() {
               <AccelCard
                 key={i} accel={a} index={i}
                 onChange={v => setAccels(prev => prev.map((x, j) => j === i ? v : x))}
-                onRemove={() => setAccels(prev => prev.filter((_, j) => j !== i))}
+                onRemove={() => { setSelection(null); setAccels(prev => prev.filter((_, j) => j !== i)) }}
+                selected={isSelected('accel', i)} onSelect={() => selectElement('accel', i, 'card')}
               />
             ))}
             <button
@@ -1943,12 +2101,16 @@ export default function App() {
               <DecelCard
                 key={i} decel={d} index={i} decels={decels} contractions={contractions} segments={segments}
                 onChange={v => setDecels(prev => prev.map((x, j) => j === i ? v : x))}
-                onRemove={() => setDecels(prev => prev.filter((_, j) => j !== i))}
-                onDuplicate={() => setDecels(prev => {
-                  const dupTime = parseFloat(Math.min(d.time + d.duration / 60 + 2, duration - 0.5).toFixed(1))
-                  const dup: Decel = { ...d, time: dupTime }
-                  return [...prev.slice(0, i + 1), dup, ...prev.slice(i + 1)]
-                })}
+                onRemove={() => { setSelection(null); setDecels(prev => prev.filter((_, j) => j !== i)) }}
+                selected={isSelected('decel', i)} onSelect={() => selectElement('decel', i, 'card')}
+                onDuplicate={() => {
+                  setSelection(null)
+                  setDecels(prev => {
+                    const dupTime = parseFloat(Math.min(d.time + d.duration / 60 + 2, duration - 0.5).toFixed(1))
+                    const dup: Decel = { ...d, time: dupTime }
+                    return [...prev.slice(0, i + 1), dup, ...prev.slice(i + 1)]
+                  })
+                }}
               />
             ))}
             <button
@@ -1973,7 +2135,7 @@ export default function App() {
         {sidebarTab === 'contracciones' && (
           <div className="flex-1 px-3.5 py-3">
             <SectionTitle color="#f59e0b">Motor TOCO · tramos ({tocoSegments.length})</SectionTitle>
-            <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz clic en la zona TOCO del trazado para iniciar un tramo nuevo</p>
+            <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona TOCO del trazado para iniciar un tramo nuevo</p>
 
             {tocoSegments.map(seg => (
               <div
@@ -2035,11 +2197,15 @@ export default function App() {
               <ContractionCard
                 key={i} c={c} index={i}
                 onChange={v => setContractions(prev => prev.map((x, j) => j === i ? v : x))}
-                onRemove={() => setContractions(prev => prev.filter((_, j) => j !== i))}
-                onDuplicate={() => setContractions(prev => {
-                  const dup: Contraction = { ...c, time: Math.min(c.time + 2, duration - 0.5) }
-                  return [...prev.slice(0, i + 1), dup, ...prev.slice(i + 1)]
-                })}
+                onRemove={() => { setSelection(null); setContractions(prev => prev.filter((_, j) => j !== i)) }}
+                selected={isSelected('contr', i)} onSelect={() => selectElement('contr', i, 'card')}
+                onDuplicate={() => {
+                  setSelection(null)
+                  setContractions(prev => {
+                    const dup: Contraction = { ...c, time: Math.min(c.time + 2, duration - 0.5) }
+                    return [...prev.slice(0, i + 1), dup, ...prev.slice(i + 1)]
+                  })
+                }}
               />
             ))}
             <button
@@ -2102,17 +2268,28 @@ export default function App() {
           {decels.length > 0 && <span className="text-xs text-purple-500">{decels.length} desacel.</span>}
           {contractions.length > 0 && <span className="text-xs text-amber-500">{contractions.length} contrac.</span>}
           <span className="ml-auto text-[11px] px-2.5 py-1 rounded-full border" style={{ borderColor: U.borderStrong, color: U.textMuted }}>
-            clic en el trazado → nuevo tramo
+            clic en un elemento → editar · doble clic → nuevo tramo
           </span>
         </div>
 
         {/* Canvas */}
-        <div className="flex-1 overflow-auto p-4" style={{ background: U.canvasArea }}>
+        <div ref={canvasScrollRef} className="flex-1 overflow-auto p-4" style={{ background: U.canvasArea }}>
           <div
             className="relative inline-block"
-            style={{ minWidth: '100%', cursor: 'crosshair' }}
+            style={{ minWidth: '100%', cursor: hover?.onElement ? 'pointer' : 'crosshair' }}
             onClick={handleCanvasClick}
+            onDoubleClick={handleCanvasDoubleClick}
+            onMouseMove={handleCanvasHover}
+            onMouseLeave={() => setHover(null)}
           >
+            {hover && (
+              <div className="absolute z-20 text-[11px] px-2 py-1 rounded-md shadow-md whitespace-nowrap pointer-events-none"
+                style={{ left: hover.x + 14, top: hover.y + 14,
+                  background: hover.onElement ? U.headerText : U.panelBg, color: hover.onElement ? U.panelBg : U.textMuted,
+                  border: `1px solid ${U.borderStrong}`, opacity: hover.onElement ? 0.95 : 0.85 }}>
+                {hover.text}
+              </div>
+            )}
             <YAxis paper={paper} />
             <canvas
               ref={canvasRef}
