@@ -1519,7 +1519,7 @@ function YAxis({ paper }: { paper: boolean }) {
   const uaC  = paper ? 'rgba(120,80,30,0.9)'  : 'rgba(251,191,36,0.6)'
   return (
     <div style={{
-      position: 'absolute', left: 0, top: 0, width: AXIS_W, height: CANVAS_H,
+      position: 'sticky', left: 0, flexShrink: 0, width: AXIS_W, height: CANVAS_H,
       pointerEvents: 'none', zIndex: 10,
       background: `linear-gradient(to right, ${bg} 65%, transparent)`
     }}>
@@ -2275,7 +2275,7 @@ export default function App() {
         {/* Canvas */}
         <div ref={canvasScrollRef} className="flex-1 overflow-auto p-4" style={{ background: U.canvasArea }}>
           <div
-            className="relative inline-block"
+            className="relative inline-flex items-start"
             style={{ minWidth: '100%', cursor: hover?.onElement ? 'pointer' : 'crosshair' }}
             onClick={handleCanvasClick}
             onDoubleClick={handleCanvasDoubleClick}
@@ -2294,7 +2294,7 @@ export default function App() {
             <canvas
               ref={canvasRef}
               style={{
-                display: 'block', marginLeft: AXIS_W, borderRadius: 10,
+                display: 'block', borderRadius: 10,
                 border: paper ? '1px solid rgba(205,82,74,0.25)' : '1px solid rgba(110,231,255,0.07)',
                 boxShadow: '0 8px 40px rgba(0,0,0,0.6)'
               }}
