@@ -354,7 +354,7 @@ function generateAssistedProposal(p: AssistedParams): {
 } {
   const v = VAR_BAND_VALUES[p.varBand]
   const segments: Segment[] = [{ id: 0, time: 0, baseline: p.baseline, varAmp: v.varAmp, stv: v.stv, artifact: 0 }]
-  const tocoSegments: TocoSegment[] = [{ id: 0, time: 0, tone: 10, noise: 20, artifact: 0 }]
+  const tocoSegments: TocoSegment[] = [{ id: 0, time: 0, tone: 10, noise: 15, artifact: 0 }]
   const contractions = buildAssistedContractions(p.duration, p.contrFreq10, p.contrIntensidad)
   const accels = buildAssistedAccels(p.duration, p.accelBand)
 
@@ -1530,7 +1530,7 @@ export default function App() {
   const [duration,      setDuration]      = useState(20)
   const [decels,        setDecels]        = useState<Decel[]>([])
   const [contractions,  setContractions]  = useState<Contraction[]>([])
-  const [tocoSegments,    setTocoSegments]    = useState<TocoSegment[]>([{ id: 0, time: 0, tone: 10, noise: 35, artifact: 0 }])
+  const [tocoSegments,    setTocoSegments]    = useState<TocoSegment[]>([{ id: 0, time: 0, tone: 10, noise: 15, artifact: 0 }])
   const [activeTocoSegId, setActiveTocoSegId] = useState(0)
   const [paper,         setPaper]         = useState(true)
   const [darkUI,        setDarkUI]        = useState(false)
