@@ -362,6 +362,65 @@ function generateAssistedProposal(p: AssistedParams): {
   return { segments, accels, decels, contractions, tocoSegments }
 }
 
+// ── Importar / nombrar casos ──────────────────────────────
+interface CaseFile {
+  name?: string
+  segments: Segment[]; accels: Accel[]; duration: number
+  decels: Decel[]; contractions: Contraction[]; tocoSegments: TocoSegment[]
+}
+
+const DECEL_TYPES: Decel['type'][] = [
+  'variable', 'variableComplicated', 'variableComplicatedDuration', 'variableComplicatedDepth',
+  'variableComplicatedAmplitude', 'variableShoulders', 'late', 'early', 'prolonged',
+]
+
+// Solo acepta el formato que exporta la versión actual; devuelve el motivo si no calza.
+function parseCaseFile(text: string): { ok: true; data: CaseFile } | { ok: false; error: string } {
+  let raw: any
+  try { raw = JSON.parse(text) } catch { return { ok: false, error: 'El archivo no es un JSON válido.' } }
+  if (!raw || typeof raw !== 'object') return { ok: false, error: 'El archivo no contiene un trazado.' }
+
+  const isNum = (v: any) => typeof v === 'number' && Number.isFinite(v)
+  const checkList = (key: string, fields: string[], nonEmpty = false): string | null => {
+    const list = raw[key]
+    if (!Array.isArray(list)) return `Falta la lista "${key}".`
+    if (nonEmpty && list.length === 0) return `La lista "${key}" está vacía.`
+    for (let i = 0; i < list.length; i++) {
+      for (const f of fields) if (!isNum(list[i]?.[f])) return `"${key}" n.º ${i + 1}: falta el campo "${f}" o no es un número.`
+    }
+    return null
+  }
+
+  if (!isNum(raw.duration)) return { ok: false, error: 'Falta la duración del trazado ("duration").' }
+  const err =
+    checkList('segments', ['id', 'time', 'baseline', 'varAmp', 'stv', 'artifact'], true) ??
+    checkList('accels', ['time', 'amplitude', 'duration']) ??
+    checkList('decels', ['time', 'depth', 'duration']) ??
+    checkList('contractions', ['time', 'duration', 'amplitude']) ??
+    checkList('tocoSegments', ['id', 'time', 'tone', 'noise', 'artifact'], true)
+  if (err) return { ok: false, error: `${err} Este archivo no corresponde al formato actual de CTG Creator.` }
+
+  const badType = (raw.decels as any[]).findIndex(d => !DECEL_TYPES.includes(d.type))
+  if (badType >= 0) return { ok: false, error: `Desaceleración n.º ${badType + 1}: tipo desconocido ("${raw.decels[badType].type}").` }
+
+  const byTime = <T extends { time: number }>(l: T[]) => [...l].sort((a, b) => a.time - b.time)
+  return {
+    ok: true,
+    data: {
+      name: typeof raw.name === 'string' ? raw.name : undefined,
+      duration: raw.duration,
+      segments: byTime(raw.segments), tocoSegments: byTime(raw.tocoSegments),
+      accels: raw.accels, decels: raw.decels, contractions: raw.contractions,
+    },
+  }
+}
+
+// Nombre de archivo a partir del nombre del caso (sin caracteres que los sistemas rechazan).
+function caseFileName(name: string, ext: string) {
+  const clean = name.trim().replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').slice(0, 80)
+  return `${clean || 'trazado-ctg'}.${ext}`
+}
+
 // ── Waveform utils ────────────────────────────────────────
 // Modelo de variabilidad de dos componentes, calibrado contra papel real (1 cm/min):
 //   - slow  = ondulación lenta (variabilidad a largo plazo, LTV)
@@ -1481,6 +1540,8 @@ export default function App() {
   const U = darkUI ? uiThemeDark : uiThemeLight
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const importInputRef = useRef<HTMLInputElement>(null)
+  const [caseName, setCaseName] = useState('')
   const activeSeg = segments.find(s => s.id === activeSegId) ?? segments[0]
   const activeTocoSeg = tocoSegments.find(s => s.id === activeTocoSegId) ?? tocoSegments[0]
 
@@ -1565,15 +1626,47 @@ export default function App() {
     setActiveTocoSegId(0)
   }
 
+  // Pide el nombre del caso al exportar (prellenado con el último usado). null = cancelado.
+  const askCaseName = (): string | null => {
+    const name = window.prompt('Nombre del caso (se usa como nombre del archivo):', caseName)
+    if (name === null) return null
+    setCaseName(name.trim())
+    return name.trim()
+  }
+
   const exportJSON = () => {
+    const name = askCaseName()
+    if (name === null) return
     const blob = new Blob([JSON.stringify({
+      name,
       segments, accels, duration, decels, contractions,
       tocoSegments,
     }, null, 2)], { type: 'application/json' })
     const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob); a.download = 'trazado-ctg.json'; a.click()
+    a.href = URL.createObjectURL(blob); a.download = caseFileName(name, 'json'); a.click()
   }
+
+  const importJSON = (file: File) => {
+    file.text().then(text => {
+      const parsed = parseCaseFile(text)
+      if (parsed.ok === false) { window.alert(`No se pudo importar "${file.name}".\n\n${parsed.error}`); return }
+      const hasWork = segments.length > 1 || decels.length > 0 || accels.length > 0 || contractions.length > 0
+      if (hasWork && !window.confirm('Esto va a reemplazar el trazado que tienes en pantalla. ¿Continuar?')) return
+      const c = parsed.data
+      nextId = Math.max(0, ...c.segments.map(s => s.id)) + 1
+      nextTocoId = Math.max(0, ...c.tocoSegments.map(s => s.id)) + 1
+      setDuration(c.duration)
+      setSegments(c.segments); setActiveSegId(c.segments[0].id)
+      setTocoSegments(c.tocoSegments); setActiveTocoSegId(c.tocoSegments[0].id)
+      setAccels(c.accels); setDecels(c.decels); setContractions(c.contractions)
+      setCaseName(c.name ?? file.name.replace(/\.json$/i, ''))
+      setSidebarTab('trazado')
+    })
+  }
+
   const exportPNG = async () => {
+    const name = askCaseName()
+    if (name === null) return
     const exportCanvas = await buildExportCanvas({
       segments, accels, duration, decels, contractions,
       activeSegTime: 0, paper: true,
@@ -1585,7 +1678,7 @@ export default function App() {
         const withDpi = addPhysChunk(new Uint8Array(buf), EXPORT_DPI)
         const finalBlob = new Blob([withDpi], { type: 'image/png' })
         const a = document.createElement('a')
-        a.href = URL.createObjectURL(finalBlob); a.download = 'trazado-ctg.png'; a.click()
+        a.href = URL.createObjectURL(finalBlob); a.download = caseFileName(name, 'png'); a.click()
       })
     }, 'image/png')
   }
@@ -1881,6 +1974,24 @@ export default function App() {
 
         {/* Export */}
         <div className="px-3.5 py-3 border-t space-y-2" style={{ borderColor: U.border }}>
+          {caseName && (
+            <p className="text-[10px] truncate" style={{ color: U.textFaint }} title={caseName}>
+              Caso: <b style={{ color: U.text }}>{caseName}</b>
+            </p>
+          )}
+          <input
+            ref={importInputRef} type="file" accept=".json,application/json" className="hidden"
+            onChange={ev => {
+              const file = ev.target.files?.[0]
+              ev.target.value = ''  // permite volver a elegir el mismo archivo
+              if (file) importJSON(file)
+            }}
+          />
+          <button onClick={() => importInputRef.current?.click()}
+            className="w-full py-2.5 rounded-lg border text-xs font-semibold transition-colors"
+            style={{ borderColor: U.borderStrong, color: U.exportSecondaryText }}>
+            ↑  Importar JSON
+          </button>
           <button onClick={exportJSON}
             className="w-full py-2.5 rounded-lg text-white text-xs font-semibold transition-colors"
             style={{ background: U.exportPrimaryBg }}>
