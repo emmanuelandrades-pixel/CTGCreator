@@ -15,10 +15,11 @@ interface UITheme {
   toggleOff: string; dashed: string
   exportPrimaryBg: string; exportSecondaryText: string
   canvasArea: string
+  fhrText: string
 }
 const uiThemeLight: UITheme = {
   appBg: '#e2e8f0', panelBg: '#f8fafc', headerText: '#1e293b',
-  text: '#334155', textMuted: '#64748b', textFaint: '#94a3b8',
+  text: '#334155', textMuted: '#475569', textFaint: '#64748b',
   border: '#e2e8f0', borderStrong: '#cbd5e1',
   cardBg: '#ffffff', inputBg: '#ffffff', inputBorder: '#cbd5e1', inputText: '#1e293b',
   selectBg: '#ffffff',
@@ -29,10 +30,11 @@ const uiThemeLight: UITheme = {
   toggleOff: '#cbd5e1', dashed: '#cbd5e1',
   exportPrimaryBg: '#0891b2', exportSecondaryText: '#475569',
   canvasArea: '#e2e8f0',
+  fhrText: '#0e7490',
 }
 const uiThemeDark: UITheme = {
   appBg: '#0B1120', panelBg: '#0D1321', headerText: '#ffffff',
-  text: '#94a3b8', textMuted: '#64748b', textFaint: '#475569',
+  text: '#94a3b8', textMuted: '#94a3b8', textFaint: '#7c8aa0',
   border: '#0f172a', borderStrong: '#1e293b',
   cardBg: 'rgba(15,23,42,0.5)', inputBg: '#020617', inputBorder: '#1e293b', inputText: '#ffffff',
   selectBg: '#0f172a',
@@ -43,6 +45,7 @@ const uiThemeDark: UITheme = {
   toggleOff: '#334155', dashed: '#334155',
   exportPrimaryBg: '#0e7490', exportSecondaryText: '#94a3b8',
   canvasArea: '#0B1120',
+  fhrText: '#6EE7FF',
 }
 const UICtx = createContext<UITheme>(uiThemeLight)
 const useUI = () => useContext(UICtx)
@@ -1175,7 +1178,7 @@ function NumberInput({ label, value, min, max, step, onChange }: {
   const U = useUI()
   return (
     <div>
-      <label className="text-[10px] block mb-1" style={{ color: U.textFaint }}>{label}</label>
+      <label className="text-[11px] block mb-1" style={{ color: U.textFaint }}>{label}</label>
       <input
         type="number" min={min} max={max} step={step} value={value}
         onChange={ev => onChange(Number(ev.target.value))}
@@ -1193,7 +1196,7 @@ function SelectField<T extends string>({ label, value, options, onChange }: {
   const U = useUI()
   return (
     <div className="mb-2.5">
-      <label className="text-[10px] block mb-1" style={{ color: U.textFaint }}>{label}</label>
+      <label className="text-[11px] block mb-1" style={{ color: U.textFaint }}>{label}</label>
       <select
         value={value}
         onChange={ev => onChange(ev.target.value as T)}
@@ -1220,13 +1223,13 @@ function AssistedPanel({ onGenerate, hasExistingWork }: {
 
   return (
     <div className="flex-1 px-3.5 py-3 overflow-y-auto">
-      <p className="text-[10px] mb-3" style={{ color: U.textFaint }}>
+      <p className="text-[11px] mb-3" style={{ color: U.textFaint }}>
         Describe el caso a alto nivel; el motor arma una propuesta que después puedes ajustar con las herramientas manuales de siempre.
       </p>
 
       <SectionTitle>Trazado</SectionTitle>
       <Slider label="Duración" value={p.duration} min={5} max={40} unit="min" onChange={v => set('duration', v)} />
-      <Slider label="FCF Basal" value={p.baseline} min={60} max={210} unit="lpm" color="#6EE7FF" onChange={v => set('baseline', v)} />
+      <Slider label="FCF Basal" value={p.baseline} min={60} max={210} unit="lpm" color={U.fhrText} onChange={v => set('baseline', v)} />
       <SelectField label="Variabilidad" value={p.varBand} onChange={v => set('varBand', v)} options={[
         { value: 'ausente', label: 'Ausente' }, { value: 'minima', label: 'Mínima' },
         { value: 'normal', label: 'Normal' }, { value: 'marcada', label: 'Marcada' },
@@ -1269,7 +1272,7 @@ function AssistedPanel({ onGenerate, hasExistingWork }: {
       )}
 
       {hasExistingWork && (
-        <p className="text-[10px] mt-3 mb-1" style={{ color: '#f59e0b' }}>
+        <p className="text-[11px] mt-3 mb-1" style={{ color: '#f59e0b' }}>
           ⚠ Esto va a reemplazar el trazado que ya tienes armado.
         </p>
       )}
@@ -1286,7 +1289,7 @@ function AssistedPanel({ onGenerate, hasExistingWork }: {
 function SectionTitle({ children, color }: { children: React.ReactNode; color?: string }) {
   const U = useUI()
   return (
-    <p className="text-[9px] font-bold uppercase tracking-widest mb-2.5 mt-4 pb-1.5 border-b"
+    <p className="text-[11px] font-bold uppercase tracking-widest mb-2.5 mt-4 pb-1.5 border-b"
       style={{ color: color ?? U.textMuted, borderColor: U.border, letterSpacing: 2 }}>
       {children}
     </p>
@@ -1321,7 +1324,7 @@ function DecelCard({ decel, index, decels, contractions, segments, onChange, onR
         </div>
       </div>
       <div className="mb-2">
-        <label className="text-[10px] block mb-1" style={{ color: U.textFaint }}>Tipo</label>
+        <label className="text-[11px] block mb-1" style={{ color: U.textFaint }}>Tipo</label>
         <select
           value={decel.type}
           onChange={ev => changeType(ev.target.value as Decel['type'])}
@@ -1344,7 +1347,7 @@ function DecelCard({ decel, index, decels, contractions, segments, onChange, onR
         <NumberInput label="Duración (seg)"  value={decel.duration} min={15}  max={300} step={5}   onChange={v => onChange({ ...decel, duration: v })} />
       </div>
       {(decel.type === 'early' || decel.type === 'late') && (
-        <p className="text-[10px] mt-1 mb-2" style={{ color: U.textFaint }}>
+        <p className="text-[11px] mt-1 mb-2" style={{ color: U.textFaint }}>
           Caída y recuperación: <b style={{ color: U.text }}>{Math.round(decel.duration / 2)} s</b> cada una
           (siempre la mitad de la duración total, para mantener la forma simétrica — cambia "Duración" para ajustarlas)
         </p>
@@ -1713,24 +1716,36 @@ export default function App() {
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b" style={{ borderColor: U.border }}>
+        {/* Dos filas: modos arriba, elementos del trazado abajo (nombre completo + contador) */}
+        <div className="border-b" style={{ borderColor: U.border }}>
           {([
-            { key: 'asistido',      label: 'Asistido' },
-            { key: 'trazado',       label: 'Trazado' },
-            { key: 'accels',        label: `Acel. (${accels.length})` },
-            { key: 'decels',        label: `Desac. (${decels.length})` },
-            { key: 'contracciones', label: `Contr. (${contractions.length})` }
-          ] as const).map(tab => (
-            <button
-              key={tab.key}
-              onClick={() => setSidebarTab(tab.key)}
-              className="flex-1 py-2 text-[9px] font-semibold border-b-2 transition-all"
-              style={{
-                borderBottomColor: sidebarTab === tab.key ? U.accent : 'transparent',
-                color: sidebarTab === tab.key ? U.accentActive : U.textFaint,
-                background: 'transparent'
-              }}
-            >{tab.label}</button>
+            [
+              { key: 'asistido', label: 'Asistido', count: null },
+              { key: 'trazado',  label: 'Trazado',  count: null },
+            ],
+            [
+              { key: 'accels',        label: 'Aceleraciones',    count: accels.length },
+              { key: 'decels',        label: 'Desaceleraciones', count: decels.length },
+              { key: 'contracciones', label: 'Contracciones',    count: contractions.length },
+            ],
+          ] as const).map((row, r) => (
+            <div key={r} className="flex">
+              {row.map(tab => (
+                <button
+                  key={tab.key}
+                  onClick={() => setSidebarTab(tab.key)}
+                  className="flex-auto px-0.5 py-1.5 text-[11px] font-semibold tracking-tight border-b-2 transition-colors leading-tight"
+                  style={{
+                    borderBottomColor: sidebarTab === tab.key ? U.accent : 'transparent',
+                    color: sidebarTab === tab.key ? U.accentActive : U.textMuted,
+                    background: 'transparent'
+                  }}
+                >
+                  <span className="block whitespace-nowrap">{tab.label}</span>
+                  {tab.count !== null && <span className="block font-normal" style={{ color: U.textFaint }}>{tab.count}</span>}
+                </button>
+              ))}
+            </div>
           ))}
         </div>
 
@@ -1760,8 +1775,8 @@ export default function App() {
             <Slider label="Duración" value={duration} min={5} max={40} unit="min" onChange={setDuration} />
             <Toggle label="Papel real (impresión)" value={paper} onChange={setPaper} />
 
-            <SectionTitle color={U.accent}>Puntos de quiebre ({segments.length})</SectionTitle>
-            <p className="text-[10px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz clic en el trazado para agregar</p>
+            <SectionTitle color={U.accent}>Tramos FCF ({segments.length})</SectionTitle>
+            <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz clic en la zona FCF del trazado para iniciar un tramo nuevo</p>
 
             {segments.map(seg => (
               <div
@@ -1785,12 +1800,12 @@ export default function App() {
                   )}
                 </div>
                 <div className="flex gap-3 mt-1 flex-wrap">
-                  <span className="text-[10px]" style={{ color: '#6EE7FF' }}>FCF {seg.baseline} lpm</span>
-                  <span className="text-[10px]" style={{ color: varColor(seg.varAmp) }}>
+                  <span className="text-[11px]" style={{ color: U.fhrText }}>FCF {seg.baseline} lpm</span>
+                  <span className="text-[11px]" style={{ color: varColor(seg.varAmp) }}>
                     Var. {seg.varAmp} lpm · {varLabel(seg.varAmp)}
                   </span>
                   {(seg.artifact ?? 0) > 0 && (
-                    <span className="text-[10px]" style={{ color: '#f59e0b' }}>Artef. {seg.artifact}%</span>
+                    <span className="text-[11px]" style={{ color: '#f59e0b' }}>Artef. {seg.artifact}%</span>
                   )}
                 </div>
               </div>
@@ -1802,12 +1817,12 @@ export default function App() {
                 background: U.editBg,
                 borderColor: U.editBorder
               }}>
-                <p className="text-[10px] font-bold uppercase tracking-widest mb-3" style={{ color: U.accentActive }}>
+                <p className="text-[11px] font-bold uppercase tracking-widest mb-3" style={{ color: U.accentActive }}>
                   {activeSeg.time === 0 ? 'Editando: inicio' : `Editando: desde min ${activeSeg.time.toFixed(1)}`}
                 </p>
                 <Slider
                   label="FCF Basal" value={activeSeg.baseline}
-                  min={60} max={210} step={1} unit="lpm" color="#6EE7FF"
+                  min={60} max={210} step={1} unit="lpm" color={U.fhrText}
                   onChange={v => updateSeg('baseline', v)}
                 />
                 <Slider
@@ -1840,7 +1855,7 @@ export default function App() {
         {sidebarTab === 'accels' && (
           <div className="flex-1 px-3.5 py-3">
             {accels.length === 0 && (
-              <p className="text-[10px] mb-2" style={{ color: U.textFaint }}>Aceleración: subida ≥ 15 lpm sobre la basal durante ≥ 15 s (feto de término).</p>
+              <p className="text-[11px] mb-2" style={{ color: U.textFaint }}>Aceleración: subida ≥ 15 lpm sobre la basal durante ≥ 15 s (feto de término).</p>
             )}
             {accels.map((a, i) => (
               <AccelCard
@@ -1898,8 +1913,8 @@ export default function App() {
         {/* ── Contracciones tab ── */}
         {sidebarTab === 'contracciones' && (
           <div className="flex-1 px-3.5 py-3">
-            <SectionTitle color="#f59e0b">Motor general TOCO ({tocoSegments.length})</SectionTitle>
-            <p className="text-[10px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz clic en el panel TOCO del trazado para agregar un punto de quiebre</p>
+            <SectionTitle color="#f59e0b">Motor TOCO · tramos ({tocoSegments.length})</SectionTitle>
+            <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz clic en la zona TOCO del trazado para iniciar un tramo nuevo</p>
 
             {tocoSegments.map(seg => (
               <div
@@ -1923,16 +1938,16 @@ export default function App() {
                   )}
                 </div>
                 <div className="flex gap-3 mt-1">
-                  <span className="text-[10px] text-amber-600">Tono {seg.tone} mmHg</span>
-                  <span className="text-[10px]" style={{ color: U.textFaint }}>Ruido {seg.noise}%</span>
-                  <span className="text-[10px]" style={{ color: U.textFaint }}>Artef. {seg.artifact}%</span>
+                  <span className="text-[11px] text-amber-600">Tono {seg.tone} mmHg</span>
+                  <span className="text-[11px]" style={{ color: U.textFaint }}>Ruido {seg.noise}%</span>
+                  <span className="text-[11px]" style={{ color: U.textFaint }}>Artef. {seg.artifact}%</span>
                 </div>
               </div>
             ))}
 
             {activeTocoSeg && (
               <div className="mt-3 p-3 rounded-xl border" style={{ background: 'rgba(245,158,11,0.05)', borderColor: 'rgba(245,158,11,0.25)' }}>
-                <p className="text-[10px] font-bold uppercase tracking-widest mb-3" style={{ color: '#b45309' }}>
+                <p className="text-[11px] font-bold uppercase tracking-widest mb-3" style={{ color: '#b45309' }}>
                   {activeTocoSeg.time === 0 ? 'Editando: inicio' : `Editando: desde min ${activeTocoSeg.time.toFixed(1)}`}
                 </p>
                 <Slider
@@ -1982,7 +1997,7 @@ export default function App() {
         {/* Export */}
         <div className="px-3.5 py-3 border-t space-y-2" style={{ borderColor: U.border }}>
           {caseName && (
-            <p className="text-[10px] truncate" style={{ color: U.textFaint }} title={caseName}>
+            <p className="text-[11px] truncate" style={{ color: U.textFaint }} title={caseName}>
               Caso: <b style={{ color: U.text }}>{caseName}</b>
             </p>
           )}
@@ -2017,18 +2032,18 @@ export default function App() {
 
         {/* Top bar */}
         <div className="px-5 py-2.5 border-b flex items-center gap-4 shrink-0" style={{ background: U.panelBg, borderColor: U.border }}>
-          <span className="text-[10px] font-bold uppercase tracking-widest" style={{ color: U.textFaint }}>Vista previa</span>
-          <span className="text-xs font-bold" style={{ color: darkUI ? '#6EE7FF' : '#0e7490' }}>FCF {activeSeg?.baseline ?? 140} lpm</span>
+          <span className="text-[11px] font-bold uppercase tracking-widest" style={{ color: U.textFaint }}>Vista previa</span>
+          <span className="text-xs font-bold" style={{ color: U.fhrText }}>FCF {activeSeg?.baseline ?? 140} lpm</span>
           <span className="text-xs font-semibold" style={{ color: varColor(activeSeg?.varAmp ?? 8) }}>
             Var. {varLabel(activeSeg?.varAmp ?? 8)}
           </span>
-          {segments.length > 1 && <span className="text-xs" style={{ color: U.accentActive }}>{segments.length} segmentos</span>}
+          {segments.length > 1 && <span className="text-xs" style={{ color: U.accentActive }}>{segments.length} tramos FCF</span>}
           {tocoSegments.length > 1 && <span className="text-xs text-amber-600">{tocoSegments.length} tramos TOCO</span>}
           {accels.length > 0 && <span className="text-xs text-emerald-500">{accels.length} acel.</span>}
           {decels.length > 0 && <span className="text-xs text-purple-500">{decels.length} desacel.</span>}
           {contractions.length > 0 && <span className="text-xs text-amber-500">{contractions.length} contrac.</span>}
-          <span className="ml-auto text-[10px] px-2.5 py-1 rounded-full border" style={{ borderColor: U.borderStrong, color: U.textMuted }}>
-            clic en FCF/TOCO → punto de quiebre
+          <span className="ml-auto text-[11px] px-2.5 py-1 rounded-full border" style={{ borderColor: U.borderStrong, color: U.textMuted }}>
+            clic en el trazado → nuevo tramo
           </span>
         </div>
 
@@ -2053,8 +2068,8 @@ export default function App() {
 
         {/* Bottom bar */}
         <div className="px-5 py-1.5 border-t flex items-center" style={{ background: U.panelBg, borderColor: U.border }}>
-          <span className="text-[9px]" style={{ color: U.textFaint }}>■ FCF  ·  ■ TOCO  ·  Escala 1 cm/min  ·  ▲ = marcador de segmento</span>
-          <span className="ml-auto text-[9px]" style={{ color: U.textFaint }}>Herramienta educativa de simulación CTG · Desarrollado por Emmanuel Andrades, Universidad de Talca</span>
+          <span className="text-[11px]" style={{ color: U.textFaint }}>■ FCF  ·  ■ TOCO  ·  Escala 1 cm/min  ·  ▲ = inicio de tramo</span>
+          <span className="ml-auto text-[11px]" style={{ color: U.textFaint }}>Herramienta educativa de simulación CTG · Desarrollado por Emmanuel Andrades, Universidad de Talca</span>
         </div>
       </div>
     </div>
