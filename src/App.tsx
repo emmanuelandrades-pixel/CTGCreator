@@ -1671,6 +1671,9 @@ export default function App() {
   const importInputRef = useRef<HTMLInputElement>(null)
   const [caseName, setCaseName] = useState('')
   const [showWelcome, setShowWelcome] = useState(true)
+  type ManualTab = 'trazado' | 'accels' | 'decels' | 'contracciones'
+  const [lastManualTab, setLastManualTab] = useState<ManualTab>('trazado')
+  useEffect(() => { if (sidebarTab !== 'asistido') setLastManualTab(sidebarTab) }, [sidebarTab])
   const closeWelcomeBlank = useCallback(() => { setSidebarTab('trazado'); setShowWelcome(false) }, [])
   const [selection, setSelection] = useState<Selection | null>(null)
   const [hover, setHover] = useState<{ x: number; y: number; text: string; onElement: boolean } | null>(null)
@@ -1931,37 +1934,40 @@ export default function App() {
         </div>
 
         {/* Tabs */}
-        {/* Dos filas: modos arriba, elementos del trazado abajo (nombre completo + contador) */}
+        {/* Modo arriba (Asistido / Manual). Las sub-pestañas de Manual solo aparecen en ese modo. */}
         <div className="border-b" style={{ borderColor: U.border }}>
-          {([
-            [
-              { key: 'asistido', label: 'Asistido', count: null },
-              { key: 'trazado',  label: 'Trazado',  count: null },
-            ],
-            [
-              { key: 'accels',        label: 'Aceleraciones',    count: accels.length },
-              { key: 'decels',        label: 'Desaceleraciones', count: decels.length },
-              { key: 'contracciones', label: 'Contracciones',    count: contractions.length },
-            ],
-          ] as const).map((row, r) => (
-            <div key={r} className="flex">
-              {row.map(tab => (
-                <button
-                  key={tab.key}
-                  onClick={() => setSidebarTab(tab.key)}
-                  className="flex-auto px-0.5 py-1.5 text-[11px] font-semibold tracking-tight border-b-2 transition-colors leading-tight"
-                  style={{
-                    borderBottomColor: sidebarTab === tab.key ? U.accent : 'transparent',
-                    color: sidebarTab === tab.key ? U.accentActive : U.textMuted,
-                    background: 'transparent'
-                  }}
-                >
-                  <span className="block whitespace-nowrap">{tab.label}</span>
-                  {tab.count !== null && <span className="block font-normal" style={{ color: U.textFaint }}>{tab.count}</span>}
-                </button>
-              ))}
+          <div className="flex">
+            {([
+              { key: 'asistido', label: 'Asistido', active: sidebarTab === 'asistido', go: () => setSidebarTab('asistido') },
+              { key: 'manual',   label: 'Manual',   active: sidebarTab !== 'asistido', go: () => setSidebarTab(lastManualTab) },
+            ]).map(m => (
+              <button key={m.key} onClick={m.go}
+                className="flex-1 py-2 text-[12px] font-semibold border-b-2 transition-colors"
+                style={{ borderBottomColor: m.active ? U.accent : 'transparent', color: m.active ? U.accentActive : U.textMuted, background: 'transparent' }}
+              >{m.label}</button>
+            ))}
+          </div>
+          {sidebarTab !== 'asistido' && (
+            <div className="grid grid-cols-2 gap-1 px-2 py-2" style={{ background: U.appBg }}>
+              {([
+                { key: 'trazado',       label: 'General',          count: null },
+                { key: 'contracciones', label: 'Contracciones',    count: contractions.length },
+                { key: 'accels',        label: 'Aceleraciones',    count: accels.length },
+                { key: 'decels',        label: 'Desaceleraciones', count: decels.length },
+              ] as const).map(tab => {
+                const on = sidebarTab === tab.key
+                return (
+                  <button key={tab.key} onClick={() => setSidebarTab(tab.key)}
+                    className="rounded-md px-2 py-1.5 text-[11px] font-semibold border transition-colors whitespace-nowrap"
+                    style={{ background: on ? U.panelBg : 'transparent', borderColor: on ? U.accent : 'transparent', color: on ? U.accentActive : U.textMuted }}
+                  >
+                    {tab.label}
+                    {tab.count !== null && <span className="font-normal ml-1" style={{ color: U.textFaint }}>({tab.count})</span>}
+                  </button>
+                )
+              })}
             </div>
-          ))}
+          )}
         </div>
 
         {/* ── Asistido tab ── */}
