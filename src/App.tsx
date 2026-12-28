@@ -61,6 +61,12 @@ const AXIS_W      = 44
 const TRANSITION_MIN = 0.4
 
 // ── Types ─────────────────────────────────────────────────
+// Formas de desaceleración y de aceleración que se pueden elegir (nombres en decelShapes y ACCEL_SHAPES).
+type DecelShape = 'natural'
+  | 'u' | 'point' | 'double' | 'slow' | 'over' // barorreceptoras
+  | 'v' | 'wide'                               // tardías y precoces
+  | 'tub' | 'partial' | 'abrupt'               // prolongadas
+type AccelShape = 'natural' | 'round' | 'double' | 'point' | 'flat' | 'slow'
 interface Segment {
   id: number
   time: number
@@ -81,7 +87,9 @@ interface Decel {
   preShoulder?: number  // solo 'variableShoulders': amplitud del hombro previo, en lpm (15-30)
   postShoulder?: number // solo 'variableShoulders': amplitud del hombro posterior, en lpm (0-30)
   innerVar?: number     // solo 'late' (motor 2): variabilidad dentro de la desaceleración, en % de la del tramo (100 si falta)
-  // 'variableComplicated(Duration|Depth|Amplitude)' son la misma morfología (nadir bifásico) —
+  shape?: DecelShape    // motor 2; sin valor = la de siempre ('u', 'v' o 'tub'), como se dibujaban todas antes
+  variant?: number      // número propio del evento: hace que «Natural» le dé siempre la misma forma
+  // 'variableComplicated(Duration|Depth|Amplitude)' son la misma morfología (en U, con nadir bifásico) —
   // solo difieren en qué valor por defecto se precarga al elegirlas, según cuál de los 3 criterios
   // de la "regla de los 60" (duración ≥60s / nadir ≤60 lpm / amplitud ≥60 lpm) se quiere demostrar.
   // 'variableComplicated' (sin sufijo) se mantiene como alias por compatibilidad con JSON antiguos.
@@ -90,6 +98,8 @@ interface Accel {
   time: number      // minuto de inicio
   amplitude: number // altura en lpm sobre la basal
   duration: number  // duración en segundos
+  shape?: AccelShape // motor 2; sin valor = la de siempre ('round')
+  variant?: number   // igual que en Decel
 }
 // Formas de contracción que se pueden elegir (ver contractionWave).
 type ContractionShape = 'natural' | 'bell' | 'slow' | 'plateau' | 'double' | 'pushing'
@@ -290,6 +300,8 @@ interface AssistedParams {
   contrFreq10: number        // contracciones por 10 min
   contrIntensidad: ContrIntensidad
   contrForma: ContractionShape
+  accelForma: AccelShape
+  decelForma: DecelShape
   decelType: Decel['type'] | 'ninguna'
   decelSeveridad: DecelSeveridad
   decelFrecuencia: DecelFrecuencia
@@ -309,9 +321,51 @@ const CONTR_SHAPES: { value: ContractionShape; label: string }[] = [
   { value: 'pushing', label: 'Con pujos (expulsivo)' },
 ]
 
+// Formas de desaceleración y aceleración. Primero «Natural»; después la de siempre, que es la que se
+// dibuja si el evento no trae forma. `share`: con qué frecuencia la elige «Natural», según 1.338
+// eventos de partos reales (FHRMA).
+interface ShapeOption<T> { value: T; label: string; share?: number }
+const VARIABLE_SHAPES: ShapeOption<DecelShape>[] = [
+  { value: 'natural', label: 'Natural (en U o en punta)' },
+  { value: 'u',       label: 'En U', share: 0.6 },
+  { value: 'point',   label: 'En punta (V)', share: 0.4 },
+  // Las que siguen son signos clásicos de atipia: aparecen solo si se eligen.
+  { value: 'double',  label: 'Dos valles (bifásica)' },
+  { value: 'slow',    label: 'Recuperación lenta' },
+  { value: 'over',    label: 'Con rebote (sobre la basal)' },
+]
+const GRADUAL_SHAPES: ShapeOption<DecelShape>[] = [
+  { value: 'natural', label: 'Natural (V o fondo ancho)' },
+  { value: 'v',       label: 'En V', share: 0.75 },
+  { value: 'wide',    label: 'De fondo ancho', share: 0.25 },
+]
+const PROLONGED_SHAPES: ShapeOption<DecelShape>[] = [
+  { value: 'natural', label: 'Natural (cada una distinta)' },
+  { value: 'tub',     label: 'Pareja (en tina)', share: 0.16 },
+  { value: 'partial', label: 'Con recuperaciones parciales', share: 0.68 },
+  { value: 'abrupt',  label: 'Caída brusca y regreso lento', share: 0.16 },
+]
+const ACCEL_SHAPES: ShapeOption<AccelShape>[] = [
+  { value: 'natural', label: 'Natural (cada una distinta)' },
+  { value: 'round',   label: 'Redondeada', share: 0.58 },
+  { value: 'double',  label: 'Doble', share: 0.17 },
+  { value: 'point',   label: 'En punta', share: 0.12 },
+  { value: 'flat',    label: 'En meseta', share: 0.05 },
+  { value: 'slow',    label: 'Regreso lento', share: 0.08 },
+]
+const decelShapes = (type: Decel['type']) =>
+  type === 'late' || type === 'early' ? GRADUAL_SHAPES
+  : type === 'prolonged' ? PROLONGED_SHAPES
+  : type === 'variableShoulders' ? VARIABLE_SHAPES.filter(o => o.value !== 'over') // ya tiene su hombro posterior
+  : VARIABLE_SHAPES
+
+// Al cambiar de tipo se conserva la forma si el nuevo también la tiene.
+const keepShape = (type: Decel['type'], shape: DecelShape | undefined) =>
+  shape === undefined || decelShapes(type).some(o => o.value === shape) ? shape : 'natural'
+
 const ASSISTED_START: AssistedParams = {
   duration: 20, baseline: 140, varBand: 'normal', accelBand: 'ocasionales',
-  contrFreq10: 3, contrIntensidad: 'normal', contrForma: CONTR_DEFAULT_SHAPE,
+  contrFreq10: 3, contrIntensidad: 'normal', contrForma: CONTR_DEFAULT_SHAPE, accelForma: 'natural', decelForma: 'natural',
   decelType: 'ninguna', decelSeveridad: 'moderada', decelFrecuencia: 'recurrentes',
 }
 
@@ -335,14 +389,32 @@ function round2(n: number) { return parseFloat(n.toFixed(2)) }
 // Semilla: número que elige el dibujo de un caso. La versión 1 de una propuesta sale de sus propios
 // parámetros; cada versión siguiente avanza un paso fijo, así que siempre se puede volver a la anterior.
 const seedForVersion = (base: number, version: number) => base + (version - 1) * 1237
-// La forma de las contracciones no entra en la semilla: cambiarla deja igual el resto del caso.
-const assistedSeed = ({ contrForma, ...p }: AssistedParams) => {
+// Las formas elegidas no entran en la semilla: cambiarlas deja igual el resto del caso.
+const assistedSeed = ({ contrForma, accelForma, decelForma, ...p }: AssistedParams) => {
   let h = 7
   for (const ch of JSON.stringify(Object.entries(p).sort())) h = (h * 31 + ch.charCodeAt(0)) % 9973
   return h + 1
 }
 // Variación repetible entre −1 y 1 para el elemento i; `trait` separa una característica de otra.
 const vary = (seed: number, trait: number, i: number) => 2 * hash(seed * 0.7193 + trait * 57.31 + i * 3.77)
+
+// Forma con que de verdad se dibuja cada evento. La de «Natural» depende de la semilla y del número del
+// evento: cambia con otra versión, pero no al moverlo, ajustarlo o quitar otro.
+function drawnShape<T>(shape: T | undefined, options: ShapeOption<T>[], luck: number): T {
+  if (shape === undefined) return options[1].value
+  if (shape !== options[0].value) return shape
+  return (options.find(o => (luck -= o.share ?? 0) < 0) ?? options[1]).value
+}
+const drawnDecelShape = (d: Decel, seed: number) => {
+  // Tardías y precoces son uniformes: en un mismo trazado, todas las naturales salen iguales.
+  const uniform = d.type === 'late' || d.type === 'early'
+  const shape = drawnShape(d.shape, decelShapes(d.type), 0.5 + 0.5 * vary(seed, 13, uniform ? 0 : d.variant ?? 0))
+  // Una V larga tendría que recuperarse muy lento, que es un signo de atipia: «Natural» no la usa.
+  return d.shape === 'natural' && shape === 'point' && d.duration > 70 ? 'u' : shape
+}
+const drawnAccelShape = (a: Accel, seed: number) => drawnShape(a.shape, ACCEL_SHAPES, 0.5 + 0.5 * vary(seed, 14, a.variant ?? 0))
+// Número para un evento que se agrega a esta lista.
+const nextVariant = (list: { variant?: number }[]) => list.reduce((n, e, i) => Math.max(n, (e.variant ?? i) + 1), 0)
 
 function buildAssistedContractions(p: AssistedParams, seed: number): Contraction[] {
   const spacing = 10 / p.contrFreq10
@@ -381,6 +453,7 @@ function buildAssistedDecels(p: AssistedParams, contractions: Contraction[], seg
     const mean = isRegla60(type) ? usual.depth : severityDepth(type, p.decelSeveridad)
     return Math.round(clamp(mean * (1 + (type === 'prolonged' ? 0.25 : 0.35) * v), shallowest, deepest))
   }
+  const form = (i: number) => ({ shape: p.decelForma, variant: i })
   const decels: Decel[] = []
 
   if (type === 'prolonged') {
@@ -389,14 +462,14 @@ function buildAssistedDecels(p: AssistedParams, contractions: Contraction[], seg
       const last = decels[decels.length - 1]
       if (last && c.time < last.time + last.duration / 60 + 1.5) return
       const duration = Math.max(180, Math.round(usual.duration * (1 + 0.25 * vary(seed, 5, i))))
-      decels.push({ type, time: c.time, depth: depthOf(i), duration })
+      decels.push({ type, time: c.time, depth: depthOf(i), duration, ...form(i) })
     })
   } else if (type === 'early' || type === 'late') {
     chosen.forEach((c, i) => {
       // Siempre gradual (más de 30 s hasta el nadir) y sin montarse sobre la vecina.
       const gap = Math.min(...[chosen[i - 1], chosen[i + 1]].filter(Boolean).map(o => Math.abs(o.time - c.time) * 60))
       const duration = Math.floor(clamp(usual.duration * (1 + 0.28 * vary(seed, 5, i)), 62, gap - 6))
-      decels.push({ type, time: symmetricStart(type, c.time, duration), depth: depthOf(i), duration })
+      decels.push({ type, time: symmetricStart(type, c.time, duration), depth: depthOf(i), duration, ...form(i) })
     })
   } else {
     chosen.forEach((c, i) => {
@@ -407,11 +480,12 @@ function buildAssistedDecels(p: AssistedParams, contractions: Contraction[], seg
         type, time: Math.max(0.1, round2(c.time + (shift - onset) / 60)), depth: depthOf(i),
         duration: Math.round(Math.max(type === 'variableComplicatedDuration' ? 62 : 25, usual.duration * (1 + 0.28 * vary(seed, 5, i)))),
         onset, recovery: Math.round(defaultRecovery(type, ENGINE) * (1 + 0.3 * vary(seed, 7, i))),
-        ...(type === 'variableShoulders' ? { preShoulder: Math.round(18 + 3 * vary(seed, 9, i)) } : {}),
+        ...(type === 'variableShoulders' ? { preShoulder: Math.round(18 + 3 * vary(seed, 9, i)) } : {}), ...form(i),
       })
     })
+    const room = p.decelForma === 'over' ? 30 : 5 // s libres antes de la siguiente (el rebote necesita más)
     decels.forEach((d, i) => {
-      if (decels[i + 1]) d.duration = Math.min(d.duration, Math.floor((decels[i + 1].time - d.time) * 60 - 5))
+      if (decels[i + 1]) d.duration = Math.min(d.duration, Math.floor((decels[i + 1].time - d.time) * 60 - room))
     })
   }
   // Fuera las que el final del trazado cortaría antes del nadir.
@@ -440,7 +514,7 @@ function buildAssistedAccels(p: AssistedParams, decels: Decel[], seed: number): 
       const time = round2(ideal + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.1)
       const end = time + duration / 60
       if (time < 0.5 || end > p.duration - 0.1 || busy.some(([a, b]) => time < b + 0.1 && end > a - 0.1)) continue
-      out.push({ time, amplitude, duration })
+      out.push({ time, amplitude, duration, shape: p.accelForma, variant: i })
       busy.push([time - 0.4, end + 0.4])
       break
     }
@@ -504,8 +578,15 @@ function parseCaseFile(text: string): { ok: true; data: CaseFile } | { ok: false
   const badType = (raw.decels as any[]).findIndex(d => !DECEL_TYPES.includes(d.type))
   if (badType >= 0) return { ok: false, error: `Desaceleración n.º ${badType + 1}: tipo desconocido ("${raw.decels[badType].type}").` }
 
-  const badShape = (raw.contractions as any[]).findIndex(c => c.shape !== undefined && !CONTR_SHAPES.some(o => o.value === c.shape))
-  if (badShape >= 0) return { ok: false, error: `Contracción n.º ${badShape + 1}: forma desconocida ("${raw.contractions[badShape].shape}").` }
+  const badShape = (name: string, list: any[], shapes: (e: any) => { value: string }[]) => {
+    const i = list.findIndex(e => e.shape !== undefined && !shapes(e).some(o => o.value === e.shape))
+    return i < 0 ? null : `${name} n.º ${i + 1}: forma desconocida ("${list[i].shape}").`
+  }
+  const shapeErr =
+    badShape('Contracción', raw.contractions, () => CONTR_SHAPES) ??
+    badShape('Desaceleración', raw.decels, d => decelShapes(d.type)) ??
+    badShape('Aceleración', raw.accels, () => ACCEL_SHAPES)
+  if (shapeErr) return { ok: false, error: shapeErr }
 
   const byTime = <T extends { time: number }>(l: T[]) => [...l].sort((a, b) => a.time - b.time)
   return {
@@ -556,8 +637,8 @@ function elementSpan(kind: ElementKind, el: Decel | Accel | Contraction): [numbe
   }
   if (kind === 'accel') { const a = el as Accel; return [a.time, a.time + a.duration / 60] }
   const d = el as Decel
-  const pre = d.type === 'variableShoulders' ? 14 / 60 : 0
-  return [d.time - pre, d.time + d.duration / 60]
+  const pre = d.type === 'variableShoulders' ? 14 / 60 : 0, post = d.shape === 'over' ? (OVERSHOOT_SEC - OVERSHOOT_LEAD) / 60 : 0
+  return [d.time - pre, d.time + d.duration / 60 + post]
 }
 
 // Busca el elemento bajo el minuto t de la zona clickeada (FCF: desaceleraciones y
@@ -883,6 +964,8 @@ const noise = (x: number, period: number, stream: number) => {
   return known === known ? known : (values[x] = computeNoise(x, period, stream)) // NaN = aún sin calcular
 }
 const ease = (p: number) => smoothstep(0, 1, p)
+// Rasgo propio de un evento que empieza en el segundo x; cambia de a poco al moverlo.
+const eventTrait = (x: number, stream: number, spread: number) => spread * clamp(noise(x, 100, stream), -1.8, 1.8)
 
 // Variabilidad: siete capas de ruido, de la más lenta a la más rápida. Por capa, su separación en
 // segundos y su peso con textura (STV) lisa 0 %, normal 35 % y saltatoria 100 %. Los pesos de la normal
@@ -939,74 +1022,146 @@ const bump = (from: number, width: number, size: number): Wave => ({
   at: x => size * Math.sin(Math.PI * clamp((x - from) / width, 0, 1)),
 })
 
+// Lomo suave (una recuperación parcial, un descenso entre dos cimas): 1 en `at`, 0 a `half` de ahí.
+const hump = (x: number, at: number, half: number) => Math.cos(Math.PI / 2 * clamp((x - at) / half, -1, 1)) ** 2
+
+// Segundos que dura el rebote de «Con rebote», desde poco antes del fin de la desaceleración.
+const OVERSHOOT_SEC = 42, OVERSHOOT_LEAD = 4
+
+// Segundos de caída y de recuperación que le tocan a una desaceleración según su forma (la tarjeta los muestra).
+function decelTimes(d: Decel, shape: DecelShape, seed: number): { fall: number; rise: number } {
+  const dur = d.duration
+  // Siempre simétricas, con el nadir justo en la mitad.
+  if (d.type === 'late' || d.type === 'early') return { fall: dur / 2, rise: dur / 2 }
+  if (d.type === 'prolonged') {
+    if (shape === 'partial') return { fall: Math.min(0.14 * dur, 32), rise: Math.min(0.2 * dur, 50) }
+    if (shape === 'abrupt') return { fall: Math.min(0.12 * dur, 18), rise: dur - Math.min(0.26 * dur, 45) }
+    return { fall: Math.min(0.27 * dur, 75), rise: Math.min(0.36 * dur, 110) } // cae en cerca de un minuto y vuelve más lento
+  }
+  const wantFall = Math.min(d.onset ?? (isComplicated(d.type) ? 10 : 8), 29)
+  const wantRise = Math.min(d.recovery ?? defaultRecovery(d.type, 2), 45)
+  if (shape === 'point') {
+    // El nadir llega antes de los 30 s, para que siga siendo abrupta, y de ahí vuelve directo.
+    const fall = Math.min(0.43 + eventTrait(d.time * 60, seed + 27, 0.04), 25 / dur) * dur
+    return { fall, rise: dur - fall }
+  }
+  if (shape === 'slow') {
+    const fall = Math.min(wantFall, dur / 4)
+    return { fall, rise: dur - fall - Math.min(6, 0.1 * dur) }
+  }
+  if (shape === 'double') return { fall: Math.min(wantFall, 0.22 * dur), rise: Math.min(25, 0.24 * dur) }
+  // Si no caben ambas, se acorta primero la recuperación (sin escalón ni bajar de media duración).
+  const fall = Math.min(wantFall, Math.max(dur - wantRise, dur / 2))
+  return { fall, rise: Math.min(wantRise, dur - fall) }
+}
+
 function decelWaves(d: Decel, seed: number): Wave[] {
   const from = d.time * 60, dur = d.duration, depth = d.depth
+  const shape = drawnDecelShape(d, seed), { fall, rise } = decelTimes(d, shape, seed), bottom = dur - fall - rise
+  const trait = (k: number, spread: number) => eventTrait(from, seed + 23 + k, spread)
   const wave = (at: Wave['at'], keep: Wave['keep'] = () => 1): Wave =>
     ({ from, to: from + dur, down: true, size: depth, exact: true, scale: 1, at, keep })
   // Avance 0→1 en la caída, 1 en el fondo y 1→0 en la recuperación.
-  const progress = (x: number, fall: number, rise: number) => clamp(Math.min((x - from) / fall, (from + dur - x) / rise), 0, 1)
+  const progress = (x: number) => clamp(Math.min((x - from) / fall, (from + dur - x) / rise), 0, 1)
   // Irregularidad propia del evento; con poca variabilidad la caída sale lisa.
   const rough = (x: number, slow: number, fast: number) => slow * noise(x, 6.5, seed + 20) + fast * noise(x, 2.4, seed + 21)
   const liveliness = (amp: number) => clamp(amp / 12, 0, 1.25)
 
   if (d.type === 'late' || d.type === 'early') {
-    // Siempre simétricas: la caída y la recuperación ocupan media duración cada una.
     const inner = d.type === 'late' ? clamp((d.innerVar ?? 100) / 100, 0, 1) : 1
-    const p = (x: number) => progress(x, dur / 2, dur / 2)
+    // De fondo ancho: también parte y termina de a poco, pero llega antes al fondo y ondula menos.
+    const wide = shape === 'wide', [slow, fast] = wide ? [0.04, 0.02] : [0.065, 0.03]
+    const body = (p: number) => wide ? Math.pow(ease(p / 0.74), 0.8) : 0.75 * ease(p) + 0.25 * p
     return [wave(
-      (x, amp) => depth * Math.max(0, 0.75 * ease(p(x)) + 0.25 * p(x)
-        + Math.sin(Math.PI / 2 * p(x)) * rough(x, 0.065, 0.03) * liveliness(amp) * inner),
-      x => 1 - (1 - inner) * Math.min(1, 3 * p(x)),
+      (x, amp) => {
+        const p = progress(x)
+        return depth * Math.max(0, body(p)
+          + Math.sin(Math.PI / 2 * p) * rough(x, slow, fast) * liveliness(amp) * inner)
+      },
+      x => 1 - (1 - inner) * Math.min(1, 3 * progress(x)),
     )]
   }
 
   if (d.type === 'prolonged') {
-    // Cae en cerca de un minuto, ondula abajo y se recupera más lento de lo que cayó.
-    const fall = Math.min(0.27 * dur, 75), rise = Math.min(0.36 * dur, 110)
+    // Recuperaciones parciales: una cada minuto y medio de fondo, cada una de distinta altura y ancho.
+    const n = Math.max(1, Math.round(bottom / 90)), own = (k: number, stream: number) => noise(from + k * 97, 45, seed + stream)
+    const partials = shape !== 'partial' ? [] : [...Array(n).keys()].map(k => ({
+      at: from + fall + bottom * (k + 0.52 + 0.12 * own(k, 23)) / n,
+      half: Math.min(30 + 7 * own(k, 24), 0.5 * bottom / n),
+      size: clamp(0.56 + 0.12 * own(k, 25), 0.42, 0.76),
+    }))
+    const sway = shape === 'abrupt' ? 0.05 : 0.09 // cuánto ondula abajo
     return [wave((x, amp) => {
-      const p = progress(x, fall, rise)
-      return depth * Math.max(0, (0.6 * ease(p) + 0.4 * p) * (0.95 + 0.09 * noise(x, 24, seed + 22))
+      const p = progress(x)
+      const body = shape === 'abrupt' && x > from + fall ? Math.pow(p, 1.1) : 0.6 * ease(p) + 0.4 * p
+      const level = 1 - Math.max(0, ...partials.map(q => q.size * hump(x, q.at, q.half)))
+      return depth * Math.max(0, body * level * (0.95 + sway * noise(x, 24, seed + 22))
         + Math.min(1, 1.6 * p) * rough(x, 0.05, 0.022) * liveliness(amp))
     })]
   }
 
-  // Variables: caída abrupta, fondo irregular y recuperación más lenta que la caída.
-  const wantFall = Math.min(d.onset ?? (isComplicated(d.type) ? 10 : 8), 29)
-  const wantRise = Math.min(d.recovery ?? defaultRecovery(d.type, 2), 45)
-  // Si no caben ambas, se acorta primero la recuperación (sin escalón ni bajar de media duración).
-  const fall = Math.min(wantFall, Math.max(dur - wantRise, dur / 2)), rise = Math.min(wantRise, dur - fall)
+  // Barorreceptoras: caída abrupta, fondo irregular y recuperación más lenta que la caída.
   // Complicada: nadir bifásico, con una recuperación parcial que vuelve a caer.
-  const bottom = dur - fall - rise
   const reboundW = clamp(bottom * 0.35, 0, 12), reboundAt = from + fall + bottom * 0.26
   const rebound = isComplicated(d.type) ? 0.45 * clamp(reboundW / 10, 0, 1) : 0
+  // Dos valles: una recuperación parcial grande y un segundo valle algo menos hondo.
+  const midAt = from + (0.46 + trait(0, 0.035)) * dur, midHalf = clamp(0.19 * dur, 4, 22)
+  const midSize = 0.68 + trait(1, 0.07), second = Math.min(1, 0.89 + trait(2, 0.07))
+  const level = (x: number) =>
+    shape === 'double' ? lerp(1, second, smoothstep(midAt - midHalf, midAt + midHalf, x)) * (1 - midSize * hump(x, midAt, midHalf))
+    : shape === 'point' || shape === 'slow' ? 1
+    : 1 - rebound * Math.sin(Math.PI * clamp((x - reboundAt) / (reboundW || 1), 0, 1)) ** 2
+  const body = (x: number, p: number) => {
+    if (shape === 'point') return x < from + fall ? 0.3 * ease(p) + 0.7 * p : Math.pow(p, 1.25 + 0.3 * smoothstep(70, 150, dur) + trait(0, 0.1))
+    if (shape === 'slow' && x >= from + fall) return Math.pow(p, 1.1 + trait(0, 0.12))
+    return x < from + fall ? ease(p) : 0.5 * ease(p) + 0.5 * p
+  }
   const waves = [wave((x, amp) => {
-    const p = progress(x, fall, rise)
-    const body = x < from + fall ? ease(p) : 0.5 * ease(p) + 0.5 * p
-    const level = 1 - rebound * Math.sin(Math.PI * clamp((x - reboundAt) / (reboundW || 1), 0, 1)) ** 2
-    return Math.max(0, depth * body * level
-      + Math.min(depth, 45) * Math.min(1, 1.5 * p) * rough(x, 0.11, 0.06) * (0.35 + 0.65 * liveliness(amp)))
+    const p = progress(x)
+    return Math.max(0, depth * body(x, p) * level(x)
+      + Math.min(depth, 45) * Math.min(1, 1.5 * p) * rough(x, 0.11, 0.06) * (0.35 + 0.65 * liveliness(amp))
+        * (shape === 'point' ? 1 - 0.6 * p ** 3 : 1)) // la punta, nítida
   })]
   if (d.type === 'variableShoulders') {
     waves.push(bump(from - 14, 14, d.preShoulder ?? 16))
     if (d.postShoulder) waves.push(bump(from + dur, 16, d.postShoulder))
-  } else waves.push(bump(from + dur, 14, Math.min(9, depth * 0.12))) // pequeño rebote al recuperar
+  } else if (shape === 'over') {
+    // Rebote: pasa sobre la basal y vuelve de a poco, sin importar cuánto haya bajado.
+    const start = from + dur - OVERSHOOT_LEAD, size = Math.min(17 + trait(0, 2), 0.8 * depth), top = 0.3 + trait(1, 0.04)
+    waves.push({ ...bump(start, OVERSHOOT_SEC, size), at: x => {
+      const u = clamp((x - start) / OVERSHOOT_SEC, 0, 1)
+      return size * (u < top ? ease(u / top) : 1 - ease((u - top) / (1 - top)))
+    } })
+  } else if (shape !== 'slow') waves.push(bump(from + dur, 14, Math.min(9, depth * 0.12))) // pequeño rebote al recuperar
   return waves
 }
 
 function accelWave(a: Accel, seed: number): Wave {
   const from = a.time * 60, dur = a.duration
+  const shape = drawnAccelShape(a, seed), round = shape === 'round'
+  const trait = (k: number, spread: number) => eventTrait(from, seed + 63 + k, spread)
   const peak = clamp(0.44 + 0.13 * noise(from, 45, seed + 62), 0.25, 0.7) // la cima no siempre queda al medio
+  const tip = clamp(peak, 0.36, 0.58), early = 0.21 + trait(0, 0.03)                                    // en punta y regreso lento
+  const dipAt = 0.5 + trait(1, 0.05), dip = 0.54 + trait(2, 0.07), second = 0.95 + trait(3, 0.07)       // doble
+  const side = clamp(7 / dur, 0.15, 0.3), tilt = trait(1, 0.05)                                         // en meseta
   const envelope = (x: number) => {
     const u = clamp((x - from) / dur, 0, 1)
+    if (shape === 'point') return Math.max(0, u < tip ? u / tip : (1 - u) / (1 - tip)) ** 1.15
+    if (shape === 'slow') return u < early ? ease(u / early) : 1 - ((u - early) / (1 - early)) ** 1.3 // sube rápido y vuelve de a poco
+    if (shape === 'flat') return Math.min(ease(u / side), ease((1 - u) / side)) * (1 + tilt * (2 * u - 1))
+    if (shape === 'double') return Math.min(ease(u / 0.2), ease((1 - u) / 0.22)) * lerp(1, second, smoothstep(dipAt - 0.23, dipAt + 0.23, u))
+      * (1 - dip * hump(u, dipAt, 0.23))
     return Math.max(0, Math.sin(Math.PI * (u < peak ? 0.5 * u / peak : 0.5 + 0.5 * (u - peak) / (1 - peak))))
   }
   return {
     from, to: from + dur, down: false, size: a.amplitude, exact: true, scale: 1,
     at: x => {
       const e = envelope(x)
-      return a.amplitude * Math.max(0, 0.94 * Math.pow(e, 0.7) + e * (0.15 * noise(x, 9, seed + 60) + 0.045 * noise(x, 3, seed + 61)))
+      const ripple = e * (0.15 * noise(x, 9, seed + 60) + 0.045 * noise(x, 3, seed + 61))
+      // Las formas nuevas ondulan menos que la redondeada, para que se distingan.
+      return a.amplitude * Math.max(0, round ? 0.94 * Math.pow(e, 0.7) + ripple : 0.94 * e + (shape === 'flat' ? 0.3 : 0.45) * ripple)
     },
-    keep: x => 1 - 0.5 * envelope(x), // si no, una onda del fondo podría borrarle la cima
+    keep: x => 1 - (shape === 'flat' ? 0.75 : 0.5) * envelope(x), // si no, una onda del fondo podría borrarle la cima
   }
 }
 
@@ -1099,7 +1254,7 @@ function contractionWave(c: Contraction, seed: number): ContractionWave {
 
   const half = 1.1774 * sigma // del acmé a media altura
   // Rasgo propio de esta contracción; cambia de a poco al moverla.
-  const luck = (trait: number, spread: number) => spread * clamp(noise(c.time * 60, 100, seed + 80 + trait), -1.8, 1.8)
+  const luck = (trait: number, spread: number) => eventTrait(c.time * 60, seed + 80 + trait, spread)
   // Colina de altura 1 que a ±1 mide la mitad: flat 2 = campana, más alto = tope más plano.
   const hill = (z: number, flat = 2) => Math.pow(0.5, Math.pow(Math.abs(z), flat))
   const join = (a: number, b: number) => a + b - a * b // suma dos colinas sin pasar de 1
@@ -1681,22 +1836,44 @@ function Toggle({ label, value, onChange }: { label: string; value: boolean; onC
 }
 
 // ── SelectField (selector categórico genérico) ─────────────
-function SelectField<T extends string>({ label, value, options, onChange }: {
-  label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void
+function SelectField<T extends string>({ label, value, options, onChange, note }: {
+  label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; note?: string
 }) {
   const U = useUI()
   return (
     <div className="mb-2.5">
       <label className="text-[11px] block mb-1" style={{ color: U.textFaint }}>{label}</label>
       <select
-        value={value}
+        value={value} aria-label={label}
         onChange={ev => onChange(ev.target.value as T)}
         className="w-full text-xs rounded-md px-2 py-1.5 outline-none border"
         style={{ background: U.selectBg, borderColor: U.inputBorder, color: U.inputText }}
       >
         {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
+      {note && <p className="text-[11px] mt-1" style={{ color: U.textMuted }}>{note}</p>}
     </div>
+  )
+}
+
+// ── Selector «Forma» de una desaceleración o aceleración ──
+// `shape` es la elegida (sin valor = la de siempre) y `drawn` la que se ve. En «Natural» dice cuál tomó.
+// El motor anterior no tiene formas.
+const shapeName = <T,>(options: ShapeOption<T>[], shape: T) => options.find(o => o.value === shape)!.label
+const shortShapeName = <T,>(options: ShapeOption<T>[], shape: T) => shapeName(options, shape).split(' (')[0]
+function ShapeField<T extends string>({ shape, drawn, options, engine, uniform, onChange }: {
+  shape: T | undefined; drawn: T; options: ShapeOption<T>[]; engine: number; uniform?: boolean; onChange: (s: T) => void
+}) {
+  const U = useUI()
+  if (engine !== ENGINE) return (
+    <p className="text-[11px] mb-2.5" style={{ color: U.textFaint }}>
+      Para elegir la forma, activa el motor nuevo (pestaña General).
+    </p>
+  )
+  const name = shapeName(options, drawn)
+  return (
+    <SelectField label="Forma" value={shape ?? options[1].value} options={options} onChange={onChange}
+      note={shape === options[0].value ? `En este trazado: ${name[0].toLowerCase()}${name.slice(1)}${uniform ? ', igual en todas' : ''}` : undefined} />
   )
 }
 
@@ -1725,6 +1902,9 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
         { value: 'ninguna', label: 'Ninguna' }, { value: 'ocasionales', label: 'Ocasionales (~1 cada 10 min)' },
         { value: 'frecuentes', label: 'Frecuentes (~1 cada 4 min)' }, { value: 'reactivo', label: 'Reactivo (criterio NST)' },
       ]} />
+      {p.accelBand !== 'ninguna' && (
+        <SelectField label="Forma de las aceleraciones" value={p.accelForma} options={ACCEL_SHAPES} onChange={v => set('accelForma', v)} />
+      )}
 
       <SectionTitle color="#f59e0b">Contracciones</SectionTitle>
       <Slider label="Frecuencia" value={p.contrFreq10} min={1} max={6} unit="en 10 min" color={TOCO_COLOR}
@@ -1736,7 +1916,7 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
       <SelectField label="Forma" value={p.contrForma} options={CONTR_SHAPES} onChange={v => set('contrForma', v)} />
 
       <SectionTitle color="#a78bfa">Desaceleraciones</SectionTitle>
-      <SelectField label="Tipo" value={p.decelType} onChange={v => set('decelType', v)} options={[
+      <SelectField label="Tipo" value={p.decelType} options={[
         { value: 'ninguna', label: 'Ninguna' },
         { value: 'variable', label: 'Barorreceptora simple' },
         { value: 'variableComplicatedDuration', label: 'Barorreceptora complicada — duración ≥60s' },
@@ -1746,7 +1926,10 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
         { value: 'late', label: 'Tardía (quimiorreceptora)' },
         { value: 'early', label: 'Precoz (espejo)' },
         { value: 'prolonged', label: 'Prolongada' },
-      ]} />
+      ]} onChange={v => onChange({ ...p, decelType: v, decelForma: v === 'ninguna' ? p.decelForma : keepShape(v, p.decelForma) })} />
+      {p.decelType !== 'ninguna' && (
+        <SelectField label="Forma" value={p.decelForma} options={decelShapes(p.decelType)} onChange={v => set('decelForma', v)} />
+      )}
       {p.decelType !== 'ninguna' && !isRegla60(p.decelType as Decel['type']) && (
         <SelectField label="Severidad" value={p.decelSeveridad} onChange={v => set('decelSeveridad', v)} options={[
           { value: 'leve', label: 'Leve' }, { value: 'moderada', label: 'Moderada' }, { value: 'severa', label: 'Severa' },
@@ -1820,21 +2003,24 @@ function EventCard({ id, title, summary, color, open, selected, onSelect, onRemo
 }
 
 // ── DecelCard ─────────────────────────────────────────────
-function DecelCard({ decel, index, decels, contractions, segments, engine, onChange, ...card }: CardProps & {
-  decel: Decel; index: number; decels: Decel[]; contractions: Contraction[]; segments: Segment[]; engine: number
+function DecelCard({ decel, index, decels, contractions, segments, engine, seed, onChange, ...card }: CardProps & {
+  decel: Decel; index: number; decels: Decel[]; contractions: Contraction[]; segments: Segment[]; engine: number; seed: number
   onChange: (d: Decel) => void
 }) {
   const U = useUI()
+  const gradual = decel.type === 'early' || decel.type === 'late'
+  const shapes = decelShapes(decel.type), shape = engine === ENGINE ? drawnDecelShape(decel, seed) : shapes[1].value
+  const { fall, rise } = decelTimes(decel, shape, seed)
   const changeType = (newType: Decel['type']) => {
     const defaults = computeDecelTypeDefaults(newType, decel, index, decels, contractions, segments)
     // onset/recovery se resetean a "sin definir" en cada cambio de tipo para que
     // el valor por defecto de caída/recuperación del tipo nuevo se muestre bien
     // (si no, el valor explícito que trae el botón "+ Agregar" se quedaba pegado).
-    onChange({ ...decel, onset: undefined, recovery: undefined, innerVar: undefined, type: newType, ...defaults })
+    onChange({ ...decel, onset: undefined, recovery: undefined, innerVar: undefined, type: newType, ...defaults, shape: keepShape(newType, decel.shape) })
   }
   return (
     <EventCard {...card} id={`decel-${index}`} title={`Desacel. #${index + 1}`} color={U.accent}
-      summary={`${DECEL_SHORT_NAME[decel.type]} · min ${round2(decel.time)} · ${round2(decel.depth)} lpm · ${round2(decel.duration)} s`}>
+      summary={`${DECEL_SHORT_NAME[decel.type]} · min ${round2(decel.time)} · ${round2(decel.depth)} lpm · ${round2(decel.duration)} s${engine === ENGINE ? ` · ${shortShapeName(shapes, shape)}` : ''}`}>
       <div className="mb-2">
         <label className="text-[11px] block mb-1" style={{ color: U.textFaint }}>Tipo</label>
         <select
@@ -1853,10 +2039,12 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, onCha
           <option value="prolonged">Prolongada (4 min)</option>
         </select>
       </div>
+      <ShapeField shape={decel.shape} drawn={shape} options={shapes} engine={engine} uniform={gradual}
+        onChange={v => onChange({ ...decel, shape: v, variant: decel.variant ?? index })} />
       <Slider label="Inicio"      value={decel.time}     min={0}  max={card.traceDuration} step={0.1} unit="min" onChange={v => onChange({ ...decel, time: v })} />
       <Slider label="Profundidad" value={decel.depth}    min={5}  max={150} jump={5} unit="lpm" onChange={v => onChange({ ...decel, depth: v })} />
       <Slider label="Duración"    value={decel.duration} min={10} max={300} typedMax={600} jump={5} unit="s" onChange={v => onChange({ ...decel, duration: v })} />
-      {(decel.type === 'early' || decel.type === 'late') && (
+      {gradual && (
         <p className="text-[11px] mt-1 mb-2" style={{ color: U.textFaint }}>
           Caída y recuperación: <b style={{ color: U.text }}>{Math.round(decel.duration / 2)} s</b> cada una
           (siempre la mitad de la duración total, para mantener la forma simétrica — cambia "Duración" para ajustarlas)
@@ -1874,22 +2062,34 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, onCha
         )
       })()}
       {decel.type.startsWith('variable') && (() => {
-        const defOnset = isComplicated(decel.type) ? 10 : 8
-        const defRecov = defaultRecovery(decel.type, engine)
+        const onset = decel.onset ?? (isComplicated(decel.type) ? 10 : 8)
+        const recovery = decel.recovery ?? defaultRecovery(decel.type, engine)
+        // En punta, las dos las da la forma; con dos valles o recuperación lenta, solo la recuperación.
+        const ownFall = shape !== 'point', ownRise = ownFall && shape !== 'double' && shape !== 'slow'
+        const seconds = (v: number) => <b style={{ color: U.text }}>{Math.round(v)} s</b>
         return (
           <div className="mt-2">
-            <Slider
-              label="Caída (onset→nadir)" value={decel.onset ?? defOnset}
-              min={2} max={29} step={1} unit="s" color={U.accent}
-              note="abrupta: <30s"
-              onChange={v => onChange({ ...decel, onset: v })}
-            />
-            <Slider
-              label="Recuperación (nadir→basal)" value={decel.recovery ?? defRecov}
-              min={3} max={45} step={1} unit="s" color={U.accent}
-              note={(decel.recovery ?? defRecov) > 30 ? 'sin límite (>30s ok)' : undefined}
-              onChange={v => onChange({ ...decel, recovery: v })}
-            />
+            {ownFall && (
+              <Slider
+                label="Caída (onset→nadir)" value={onset}
+                min={2} max={29} step={1} unit="s" color={U.accent}
+                note={!ownRise && fall < onset - 0.5 ? `en el dibujo: ${Math.round(fall)} s` : 'abrupta: <30s'}
+                onChange={v => onChange({ ...decel, onset: v })}
+              />
+            )}
+            {ownRise ? (
+              <Slider
+                label="Recuperación (nadir→basal)" value={recovery}
+                min={3} max={45} step={1} unit="s" color={U.accent}
+                note={recovery > 30 ? 'sin límite (>30s ok)' : undefined}
+                onChange={v => onChange({ ...decel, recovery: v })}
+              />
+            ) : (
+              <p className="text-[11px] mt-1 mb-2" style={{ color: U.textFaint }}>
+                {!ownFall && <>Caída: {seconds(fall)} · </>}Recuperación: {seconds(rise)}
+                {' '}({ownFall ? 'la da la forma y cambia con «Duración»; para regularla' : 'las da la forma y cambian con «Duración»; para regularlas'}, elige «En U»)
+              </p>
+            )}
             {decel.type === 'variableShoulders' && (
               <>
                 <Slider
@@ -1913,12 +2113,15 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, onCha
 }
 
 // ── AccelCard ─────────────────────────────────────────────
-function AccelCard({ accel, index, onChange, ...card }: CardProps & {
-  accel: Accel; index: number; onChange: (a: Accel) => void
+function AccelCard({ accel, index, engine, seed, onChange, ...card }: CardProps & {
+  accel: Accel; index: number; engine: number; seed: number; onChange: (a: Accel) => void
 }) {
+  const shape = drawnAccelShape(accel, seed)
   return (
     <EventCard {...card} id={`accel-${index}`} title={`Acel. #${index + 1}`} color={ACCEL_COLOR}
-      summary={`min ${round2(accel.time)} · ${round2(accel.amplitude)} lpm · ${round2(accel.duration)} s`}>
+      summary={`min ${round2(accel.time)} · ${round2(accel.amplitude)} lpm · ${round2(accel.duration)} s${engine === ENGINE ? ` · ${shortShapeName(ACCEL_SHAPES, shape)}` : ''}`}>
+      <ShapeField shape={accel.shape} drawn={shape} options={ACCEL_SHAPES} engine={engine}
+        onChange={v => onChange({ ...accel, shape: v, variant: accel.variant ?? index })} />
       <Slider label="Inicio"   value={accel.time}      min={0}  max={card.traceDuration} step={0.1} unit="min" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, time: v })} />
       <Slider label="Amplitud" value={accel.amplitude} min={5}  max={45}  typedMax={80}  jump={5} unit="lpm" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, amplitude: v })} />
       <Slider label="Duración" value={accel.duration}  min={10} max={120} typedMax={600} jump={5} unit="s" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, duration: v })} />
@@ -2191,6 +2394,10 @@ export default function App() {
     && accels === generated.proposal.accels && decels === generated.proposal.decels
     && contractions === generated.proposal.contractions
   const goToVersion = (v: number) => untouched ? showProposal(generated!.params, v) : setVersion(v)
+
+  // Lo que se agrega parte en «Natural», con su propio número (el motor anterior no tiene formas).
+  const newShape = (list: { variant?: number }[]) =>
+    engine === ENGINE ? { shape: 'natural' as const, variant: nextVariant(list) } : {}
 
   const updateSeg = (field: keyof Segment, value: number) => {
     setSegments(prev => prev.map(s => s.id === activeSegId ? { ...s, [field]: value } : s))
@@ -2465,7 +2672,7 @@ export default function App() {
                 <p className="text-[11px] mt-0.5" style={{ color: U.textFaint }}>
                   {untouched
                     ? 'Mismo caso, otro dibujo: cambian las ondas y también cada contracción, aceleración y desaceleración.'
-                    : 'Cambian las ondas y los detalles de cada forma. Tus contracciones, aceleraciones y desaceleraciones conservan su posición, altura y duración.'}
+                    : 'Cambian las ondas y los detalles de cada forma; las que están en «Natural» pueden tomar otra. Tus contracciones, aceleraciones y desaceleraciones conservan su posición, altura y duración.'}
                 </p>
                 {fromOldEngine && (
                   <button onClick={() => setEngine(1)} className="text-[11px] mt-1.5 underline" style={{ color: U.accentActive }}>
@@ -2569,7 +2776,7 @@ export default function App() {
             )}
             {accels.map((a, i) => (
               <AccelCard
-                key={i} accel={a} index={i} traceDuration={duration}
+                key={i} accel={a} index={i} engine={engine} seed={seed} traceDuration={duration}
                 onChange={v => setAccels(prev => prev.map((x, j) => j === i ? v : x))}
                 onRemove={() => { setSelection(null); cardRemoved('accel', i); setAccels(prev => prev.filter((_, j) => j !== i)) }}
                 open={isOpen('accel', i)} selected={isSelected('accel', i)} onSelect={() => selectElement('accel', i, 'card')}
@@ -2582,7 +2789,7 @@ export default function App() {
                   // Primera en el min 5; cada siguiente, 5 min después de la anterior.
                   const nextTime = a.length === 0 ? 5 : a[a.length - 1].time + 5
                   const time = parseFloat(Math.min(nextTime, duration - 0.5).toFixed(1))
-                  return [...a, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: ACCEL_DEFAULT_DURATION }]
+                  return [...a, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: ACCEL_DEFAULT_DURATION, ...newShape(a) }]
                 })
               }}
               className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-emerald-500 hover:text-emerald-500 transition-colors mt-1"
@@ -2596,7 +2803,7 @@ export default function App() {
           <div className="flex-1 px-3.5 py-3">
             {decels.map((d, i) => (
               <DecelCard
-                key={i} decel={d} index={i} decels={decels} contractions={contractions} segments={segments} engine={engine} traceDuration={duration}
+                key={i} decel={d} index={i} decels={decels} contractions={contractions} segments={segments} engine={engine} seed={seed} traceDuration={duration}
                 onChange={v => setDecels(prev => prev.map((x, j) => j === i ? v : x))}
                 onRemove={() => { setSelection(null); cardRemoved('decel', i); setDecels(prev => prev.filter((_, j) => j !== i)) }}
                 open={isOpen('decel', i)} selected={isSelected('decel', i)} onSelect={() => selectElement('decel', i, 'card')}
@@ -2622,7 +2829,7 @@ export default function App() {
                     nextTime = last.time + last.duration / 60 + 2
                   }
                   nextTime = Math.min(parseFloat(nextTime.toFixed(1)), duration - 0.5)
-                  return [...d, { ...blankDecel('variable', nextTime), onset: 8, recovery: defaultRecovery('variable', engine) }]
+                  return [...d, { ...blankDecel('variable', nextTime), onset: 8, recovery: defaultRecovery('variable', engine), ...newShape(d) }]
                 })
               }}
               className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-cyan-500 hover:text-cyan-500 transition-colors mt-1"
