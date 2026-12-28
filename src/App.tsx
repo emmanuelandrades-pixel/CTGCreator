@@ -80,6 +80,7 @@ interface Decel {
   recovery?: number // tiempo de recuperación (nadir→basal) en segundos — incluye 'early'/'late'
   preShoulder?: number  // solo 'variableShoulders': amplitud del hombro previo, en lpm (15-30)
   postShoulder?: number // solo 'variableShoulders': amplitud del hombro posterior, en lpm (0-30)
+  innerVar?: number     // solo 'late' (motor 2): variabilidad dentro de la desaceleración, en % de la del tramo (100 si falta)
   // 'variableComplicated(Duration|Depth|Amplitude)' son la misma morfología (nadir bifásico) —
   // solo difieren en qué valor por defecto se precarga al elegirlas, según cuál de los 3 criterios
   // de la "regla de los 60" (duración ≥60s / nadir ≤60 lpm / amplitud ≥60 lpm) se quiere demostrar.
@@ -113,6 +114,8 @@ interface CTGConfig {
   tocoSegments: TocoSegment[]
   activeTocoSegTime: number
   highlight?: Highlight | null // franja que marca el elemento seleccionado (solo en pantalla)
+  engine?: number            // motor que dibuja la FCF (ver ENGINE); sin valor = 1
+  seed?: number              // motor 2: elige el dibujo. El mismo caso con la misma semilla se ve siempre igual
 }
 interface Highlight { t0: number; t1: number; zone: 'fhr' | 'toco'; color: string }
 
@@ -223,6 +226,12 @@ function getTocoSegmentValues(tocoSegments: TocoSegment[], t: number) {
   return { tone: cur.tone, noise: cur.noise, artifact: cur.artifact }
 }
 
+// Inicio que deja el nadir (la mitad de la duración) en su lugar respecto del acmé:
+// precoz → coincide con él; tardía (quimiorreceptora) → LATE_LAG_MIN después.
+const LATE_LAG_MIN = 1
+const symmetricStart = (type: 'early' | 'late', acme: number, duration: number) =>
+  Math.max(0.1, parseFloat((acme + (type === 'late' ? LATE_LAG_MIN : 0) - duration / 120).toFixed(2)))
+
 // ── Valores por defecto al crear o cambiar el tipo de una desaceleración ──
 // "Por defecto" = se precarga este valor al elegir el tipo, pero sigue
 // siendo editable después (no queda bloqueado). El vínculo con la
@@ -235,26 +244,19 @@ function computeDecelTypeDefaults(
   if (newType === 'early' || newType === 'late') {
     // Enganche por posición: la N-ésima precoz/tardía (contando solo las de
     // su mismo tipo que ya existan antes que ella en la lista) se alinea con
-    // la N-ésima contracción. Precoz → nadir coincide con el acmé. Tardía
-    // (quimiorreceptora) → nadir 1 min después del acmé. Por defecto duran
-    // 50s con 40 lpm de profundidad; como la caída es siempre la mitad de la
-    // duración, el inicio queda en (nadir − 25s).
-    const EARLY_LATE_DURATION = 50
+    // la N-ésima contracción.
     const rank = decels.slice(0, index).filter(d => d.type === newType).length
     const c = contractions[rank]
-    const overrides: Partial<Decel> = { duration: EARLY_LATE_DURATION, depth: 40 }
-    if (c) {
-      const nadirTime = newType === 'early' ? c.time : c.time + 1
-      overrides.time = Math.max(0.1, parseFloat((nadirTime - EARLY_LATE_DURATION / 2 / 60).toFixed(2)))
-    }
+    const overrides: Partial<Decel> = newType === 'early' ? { duration: 80, depth: 30 } : { duration: 90, depth: 40 }
+    if (c) overrides.time = symmetricStart(newType, c.time, overrides.duration!)
     return overrides
   }
-  if (newType === 'prolonged') return { duration: 180 }
+  if (newType === 'prolonged') return { duration: 240, depth: 60 }
   if (newType === 'variableComplicatedDuration') return { duration: 90 }
   if (newType === 'variableComplicatedDepth') {
     // Nadir absoluto en 60 lpm: profundidad = basal vigente en ese punto − 60.
     const sv = getSegmentValues(segments, current.time)
-    return { depth: clamp(Math.round(sv.baseline - 60), 10, 90) }
+    return { depth: Math.max(10, Math.round(sv.baseline - 60)) }
   }
   if (newType === 'variableComplicatedAmplitude') return { depth: 80 }
   return {}
@@ -262,10 +264,11 @@ function computeDecelTypeDefaults(
 
 // ── Modo Asistido: genera una propuesta de trazado a partir de
 // descriptores clínicos de alto nivel ───────────────────────
-// Determinista: los mismos parámetros siempre producen el mismo resultado
-// (sin Math.random, igual que el resto del motor). El operador recibe esta
-// propuesta ya cargada en modo Manual y puede seguir ajustándola con las
-// herramientas de siempre.
+// Determinista: los mismos parámetros y la misma versión siempre producen el
+// mismo resultado (sin Math.random, igual que el resto del motor). Los eventos
+// varían entre sí como en un parto real, en torno al valor pedido. El operador
+// recibe esta propuesta ya cargada en modo Manual y puede seguir ajustándola
+// con las herramientas de siempre.
 type VarBand = 'ausente' | 'minima' | 'normal' | 'marcada'
 type AccelBand = 'ninguna' | 'ocasionales' | 'frecuentes' | 'reactivo'
 type ContrIntensidad = 'normal' | 'intensa'
@@ -286,92 +289,160 @@ interface AssistedParams {
   decelFrecuencia: DecelFrecuencia
 }
 
-const VAR_BAND_VALUES: Record<VarBand, { varAmp: number; stv: number }> = {
-  ausente: { varAmp: 1,    stv: 0.10 },
-  minima:  { varAmp: 3.5,  stv: 0.25 },
-  normal:  { varAmp: 14,   stv: 0.35 },
-  marcada: { varAmp: 35,   stv: 0.55 },
+const ASSISTED_START: AssistedParams = {
+  duration: 20, baseline: 140, varBand: 'normal', accelBand: 'ocasionales',
+  contrFreq10: 3, contrIntensidad: 'normal',
+  decelType: 'late', decelSeveridad: 'moderada', decelFrecuencia: 'recurrentes',
 }
-const DECEL_SEVERIDAD_DEPTH: Record<DecelSeveridad, number> = { leve: 20, moderada: 35, severa: 55 }
-// Precoz/tardía: "moderada" coincide con su profundidad por defecto (40 lpm).
-const severityDepth = (type: Decel['type'], sev: DecelSeveridad) =>
-  (type === 'early' || type === 'late') && sev === 'moderada' ? 40 : DECEL_SEVERIDAD_DEPTH[sev]
+
+const VAR_BAND_VALUES: Record<VarBand, { varAmp: number; stv: number }> = {
+  ausente: { varAmp: 1,    stv: 0.35 },
+  minima:  { varAmp: 3.5,  stv: 0.35 },
+  normal:  { varAmp: 14,   stv: 0.35 },
+  marcada: { varAmp: 35,   stv: 0.45 },
+}
+// Profundidad media (lpm) según severidad. "Moderada" es el valor por defecto de cada tipo.
+const severityDepth = (type: Decel['type'], sev: DecelSeveridad) => {
+  const [leve, moderada, severa] =
+    type === 'early' ? [20, 30, 45] : type === 'late' ? [20, 40, 55] : type === 'prolonged' ? [40, 60, 80] : [20, 35, 55]
+  return { leve, moderada, severa }[sev]
+}
 const isRegla60 = (t: Decel['type']) =>
   t === 'variableComplicatedDuration' || t === 'variableComplicatedDepth' || t === 'variableComplicatedAmplitude'
 
-function round1(n: number) { return parseFloat(n.toFixed(1)) }
+function round2(n: number) { return parseFloat(n.toFixed(2)) }
+
+// Semilla: número que elige el dibujo de un caso. La versión 1 de una propuesta sale de sus propios
+// parámetros; cada versión siguiente avanza un paso fijo, así que siempre se puede volver a la anterior.
+const seedForVersion = (base: number, version: number) => base + (version - 1) * 1237
+const assistedSeed = (p: AssistedParams) => {
+  let h = 7
+  for (const ch of JSON.stringify(Object.entries(p).sort())) h = (h * 31 + ch.charCodeAt(0)) % 9973
+  return h + 1
+}
+// Variación repetible entre −1 y 1 para el elemento i; `trait` separa una característica de otra.
+const vary = (seed: number, trait: number, i: number) => 2 * hash(seed * 0.7193 + trait * 57.31 + i * 3.77)
 
 // Valores por defecto de una contracción (todos los modos).
 const CONTR_FIRST_TIME = 1          // minuto de la primera
 const CONTR_DEFAULT_DURATION = 0.5  // min
 const CONTR_DEFAULT_AMPLITUDE = 75  // mmHg
 
-function buildAssistedContractions(duration: number, freq10: number, intensidad: ContrIntensidad): Contraction[] {
-  const spacing = 10 / Math.max(0.5, freq10)
-  const amplitude = intensidad === 'intensa' ? 85 : CONTR_DEFAULT_AMPLITUDE
+function buildAssistedContractions(p: AssistedParams, seed: number): Contraction[] {
+  const spacing = 10 / p.contrFreq10
+  // Cada contracción se corre un poco de su lugar, sin alterar la frecuencia pedida en cada
+  // ventana de 10 min y dejando siempre 80 s o más entre dos acmés.
+  const drift = Math.min(0.2 * spacing, 0.9, (spacing - 80 / 60) / 2)
+  const [amplitude, spread] = p.contrIntensidad === 'intensa' ? [82, 6] : [CONTR_DEFAULT_AMPLITUDE, 12]
   const out: Contraction[] = []
-  for (let t = CONTR_FIRST_TIME; t < duration - 0.3; t += spacing) {
-    out.push({ time: round1(t), duration: CONTR_DEFAULT_DURATION, amplitude })
+  for (let i = 0; ; i++) {
+    const time = round2(CONTR_FIRST_TIME + i * spacing + (i > 0 ? drift * vary(seed, 1, i) : 0))
+    if (time >= p.duration - 0.3) return out
+    out.push({
+      time,
+      duration: round2(CONTR_DEFAULT_DURATION * (1 + 0.2 * vary(seed, 2, i))),
+      amplitude: Math.round(amplitude + spread * vary(seed, 3, i)),
+    })
   }
-  return out
 }
 
-// Amplitud por defecto de una aceleración (todos los modos).
-const ACCEL_DEFAULT_AMPLITUDE = 40
+// Desaceleración tal como aparece al agregarla, antes de aplicar los valores propios de su tipo.
+const blankDecel = (type: Decel['type'], time: number): Decel => ({ type, time, depth: 35, duration: 45 })
 
-function buildAssistedAccels(duration: number, band: AccelBand): Accel[] {
-  if (band === 'ninguna') return []
-  const out: Accel[] = []
-  if (band === 'reactivo') {
-    // Criterio NST: al menos 2 aceleraciones ≥15 lpm/≥15s en 20 min.
-    for (let block = 0; block < duration; block += 20) {
-      ;[block + 5, block + 13].forEach(t => { if (t < duration - 0.5) out.push({ time: round1(t), amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: 20 }) })
-    }
-    return out
+// Una desaceleración por contracción elegida, cada una con su profundidad y duración.
+function buildAssistedDecels(p: AssistedParams, contractions: Contraction[], segments: Segment[], seed: number): Decel[] {
+  if (p.decelType === 'ninguna') return []
+  const type  = p.decelType
+  const usual = { ...blankDecel(type, 1), ...computeDecelTypeDefaults(type, blankDecel(type, 1), 0, [], [], segments) }
+  const chosen = contractions.filter((_, i) => p.decelFrecuencia === 'recurrentes' || i % 3 === 0)
+  const shallowest = 18                         // más de 15 lpm, para que cuente como desaceleración
+  const deepest = Math.max(shallowest, p.baseline - 40) // el nadir no baja de 40 lpm
+  const depthOf = (i: number) => {
+    const v = vary(seed, 4, i)
+    if (type === 'variableComplicatedDepth') return Math.round(usual.depth + 4 + 4 * v) // nadir entre 52 y 60 lpm
+    if (type === 'variableComplicatedAmplitude') return Math.round(Math.max(62, Math.min(deepest, usual.depth * (1 + 0.15 * v))))
+    const mean = isRegla60(type) ? usual.depth : severityDepth(type, p.decelSeveridad)
+    return Math.round(clamp(mean * (1 + (type === 'prolonged' ? 0.25 : 0.35) * v), shallowest, deepest))
   }
-  // La primera siempre en el min 5; el espaciado entre las siguientes lo da la banda.
-  const spacing = band === 'frecuentes' ? 4 : 10
-  for (let t = 5; t < duration - 0.5; t += spacing) out.push({ time: round1(t), amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: 20 })
-  return out
-}
-
-function placeAssistedDecel(type: Decel['type'], contraction: Contraction, depth: number, segments: Segment[]): Decel {
-  const base: Decel = { type, time: contraction.time, depth, duration: 45 }
-  if (type === 'early' || type === 'late') {
-    // Se le pasa solo SU contracción, para que el enganche por posición
-    // apunte a ella y no a la N-ésima de la lista completa. La severidad
-    // elegida manda sobre la profundidad por defecto (40 lpm).
-    return { ...base, ...computeDecelTypeDefaults(type, base, 0, [], [contraction], segments), depth }
-  }
-  if (isRegla60(type)) {
-    const guess: Decel = { ...base, time: round1(contraction.time - 10 / 60) }
-    return { ...guess, ...computeDecelTypeDefaults(type, guess, 0, [], [contraction], segments) }
-  }
-  if (type === 'prolonged') {
-    return { ...base, time: contraction.time, ...computeDecelTypeDefaults('prolonged', base, 0, [], [contraction], segments) }
-  }
-  // 'variable' | 'variableShoulders': onset por defecto 8s → nadir ≈ acmé
-  return { ...base, time: Math.max(0.1, round1(contraction.time - 8 / 60)) }
-}
-
-function generateAssistedProposal(p: AssistedParams): {
-  segments: Segment[]; accels: Accel[]; decels: Decel[]; contractions: Contraction[]; tocoSegments: TocoSegment[]
-} {
-  const v = VAR_BAND_VALUES[p.varBand]
-  const segments: Segment[] = [{ id: 0, time: 0, baseline: p.baseline, varAmp: v.varAmp, stv: v.stv, artifact: 0 }]
-  const tocoSegments: TocoSegment[] = [{ id: 0, time: 0, tone: 10, noise: 15, artifact: 0 }]
-  const contractions = buildAssistedContractions(p.duration, p.contrFreq10, p.contrIntensidad)
-  const accels = buildAssistedAccels(p.duration, p.accelBand)
-
   const decels: Decel[] = []
-  if (p.decelType !== 'ninguna') {
-    const type = p.decelType
-    const depth = isRegla60(type) ? DECEL_SEVERIDAD_DEPTH.moderada : severityDepth(type, p.decelSeveridad)
-    const matching = contractions.filter((_, i) => p.decelFrecuencia === 'recurrentes' || i % 3 === 0)
-    matching.forEach(c => decels.push(placeAssistedDecel(type, c, depth, segments)))
-  }
 
-  return { segments, accels, decels, contractions, tocoSegments }
+  if (type === 'prolonged') {
+    chosen.forEach((c, i) => {
+      // Dura varios minutos: la siguiente espera a que la FCF se haya recuperado.
+      const last = decels[decels.length - 1]
+      if (last && c.time < last.time + last.duration / 60 + 1.5) return
+      const duration = Math.max(180, Math.round(usual.duration * (1 + 0.25 * vary(seed, 5, i))))
+      decels.push({ type, time: c.time, depth: depthOf(i), duration })
+    })
+  } else if (type === 'early' || type === 'late') {
+    chosen.forEach((c, i) => {
+      // Siempre gradual (más de 30 s hasta el nadir) y sin montarse sobre la vecina.
+      const gap = Math.min(...[chosen[i - 1], chosen[i + 1]].filter(Boolean).map(o => Math.abs(o.time - c.time) * 60))
+      const duration = Math.floor(clamp(usual.duration * (1 + 0.28 * vary(seed, 5, i)), 62, gap - 6))
+      decels.push({ type, time: symmetricStart(type, c.time, duration), depth: depthOf(i), duration })
+    })
+  } else {
+    chosen.forEach((c, i) => {
+      // El nadir cae cerca del acmé, no siempre en el mismo punto.
+      const onset = Math.round((isRegla60(type) ? 10 : 8) * (1 + 0.25 * vary(seed, 6, i)))
+      const shift = Math.min(10, 24 / p.contrFreq10) * vary(seed, 8, i)
+      decels.push({
+        type, time: Math.max(0.1, round2(c.time + (shift - onset) / 60)), depth: depthOf(i),
+        duration: Math.round(Math.max(type === 'variableComplicatedDuration' ? 62 : 25, usual.duration * (1 + 0.28 * vary(seed, 5, i)))),
+        onset, recovery: Math.round(defaultRecovery(type, ENGINE) * (1 + 0.3 * vary(seed, 7, i))),
+        ...(type === 'variableShoulders' ? { preShoulder: Math.round(18 + 3 * vary(seed, 9, i)) } : {}),
+      })
+    })
+    decels.forEach((d, i) => {
+      if (decels[i + 1]) d.duration = Math.min(d.duration, Math.floor((decels[i + 1].time - d.time) * 60 - 5))
+    })
+  }
+  // Fuera las que el final del trazado cortaría antes del nadir.
+  return decels.filter(d => d.time * 60 + Math.min(d.duration / 2, 90) <= p.duration * 60)
+}
+
+// Valores por defecto de una aceleración (todos los modos).
+const ACCEL_DEFAULT_AMPLITUDE = 30  // lpm
+const ACCEL_DEFAULT_DURATION  = 40  // s
+
+function buildAssistedAccels(p: AssistedParams, decels: Decel[], seed: number): Accel[] {
+  if (p.accelBand === 'ninguna') return []
+  // La primera siempre en el min 5. Reactivo (criterio NST): al menos 2 en 20 min.
+  const wanted: number[] = []
+  if (p.accelBand === 'reactivo') for (let block = 0; block < p.duration; block += 20) wanted.push(block + 5, block + 13)
+  else for (let t = 5; t < p.duration; t += p.accelBand === 'frecuentes' ? 4 : 10) wanted.push(t)
+
+  const busy = decels.map(d => elementSpan('decel', d))
+  const out: Accel[] = []
+  wanted.forEach((t, i) => {
+    const amplitude = Math.round(ACCEL_DEFAULT_AMPLITUDE * (1 + 0.2  * vary(seed, 10, i)))
+    const duration  = Math.round(ACCEL_DEFAULT_DURATION  * (1 + 0.25 * vary(seed, 11, i)))
+    const ideal = i > 0 ? t + 0.5 * vary(seed, 12, i) : t
+    // Si una desaceleración la taparía, se corre al hueco más cercano (hasta 4 min); si no hay, se omite.
+    for (let k = 0; k <= 80; k++) {
+      const time = round2(ideal + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.1)
+      const end = time + duration / 60
+      if (time < 0.5 || end > p.duration - 0.1 || busy.some(([a, b]) => time < b + 0.1 && end > a - 0.1)) continue
+      out.push({ time, amplitude, duration })
+      busy.push([time - 0.4, end + 0.4])
+      break
+    }
+  })
+  return out.sort((a, b) => a.time - b.time)
+}
+
+// `version` cambia el dibujo completo (ondas y eventos) sin cambiar lo que se pidió.
+function generateAssistedProposal(p: AssistedParams, version = 1): AssistedProposal {
+  const seed = seedForVersion(assistedSeed(p), version)
+  const segments: Segment[] = [{ id: 0, time: 0, baseline: p.baseline, ...VAR_BAND_VALUES[p.varBand], artifact: 0 }]
+  const tocoSegments: TocoSegment[] = [{ id: 0, time: 0, tone: 10, noise: 15, artifact: 0 }]
+  const contractions = buildAssistedContractions(p, seed)
+  const decels = buildAssistedDecels(p, contractions, segments, seed)
+  const accels = buildAssistedAccels(p, decels, seed)
+  return { segments, accels, decels, contractions, tocoSegments, seed }
+}
+interface AssistedProposal {
+  segments: Segment[]; accels: Accel[]; decels: Decel[]; contractions: Contraction[]; tocoSegments: TocoSegment[]; seed: number
 }
 
 // ── Importar / nombrar casos ──────────────────────────────
@@ -379,6 +450,7 @@ interface CaseFile {
   name?: string
   segments: Segment[]; accels: Accel[]; duration: number
   decels: Decel[]; contractions: Contraction[]; tocoSegments: TocoSegment[]
+  engine: number; seed: number
 }
 
 const DECEL_TYPES: Decel['type'][] = [
@@ -423,6 +495,9 @@ function parseCaseFile(text: string): { ok: true; data: CaseFile } | { ok: false
       duration: raw.duration,
       segments: byTime(raw.segments), tocoSegments: byTime(raw.tocoSegments),
       accels: raw.accels, decels: raw.decels, contractions: raw.contractions,
+      // Sin marca = guardado antes del motor 2: se sigue dibujando con el original.
+      engine: raw.engine === ENGINE ? ENGINE : 1,
+      seed: isNum(raw.seed) ? raw.seed : 1,
     },
   }
 }
@@ -486,7 +561,8 @@ function elementLabel(kind: ElementKind, index: number, decels: Decel[]) {
   return `Contracción #${index + 1}`
 }
 
-// ── Waveform utils ────────────────────────────────────────
+// ── Motor 1 (original) ────────────────────────────────────
+// Lo usan los casos guardados sin marca de motor (ver fhrSampler): no cambiar sus fórmulas.
 // Modelo de variabilidad de dos componentes, calibrado contra papel real (1 cm/min):
 //   - slow  = ondulación lenta (variabilidad a largo plazo, LTV)
 //   - beat  = jitter fino (variabilidad a corto plazo, STV)
@@ -754,6 +830,223 @@ function tocoSignalLost(t: number, level: number) {
   return sub < 0.94 * p
 }
 
+// ── Motor 2 ───────────────────────────────────────────────
+// Calibrado con partos reales: 66 registros de la base FHRMA (Lille), con cada evento marcado
+// por expertos, y 552 de la base CTU-UHB (Brno). El dibujo sale solo del caso y de su semilla.
+
+// Ruido suave que no se repite: un valor al azar cada `period` segundos, unidos por una curva.
+// `stream` elige la secuencia. Promedio 0, desviación estándar 1.
+const noise = (x: number, period: number, stream: number) => {
+  const u = x / period, i = Math.floor(u), f = u - i
+  const knot = (j: number) => hash((i + j) * 1.618 + stream * 37.719 + period * 3.1)
+  const a = knot(-1), b = knot(0), c = knot(1), d = knot(2)
+  return (b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))) / 0.262
+}
+const ease = (p: number) => smoothstep(0, 1, p)
+
+// Variabilidad: siete capas de ruido, de la más lenta a la más rápida. Por capa, su separación en
+// segundos y su peso con textura (STV) lisa 0 %, normal 35 % y saltatoria 100 %. Los pesos de la normal
+// reproducen el ritmo de ventanas reales tranquilas, donde destacan las ondas de 3 a 8 por minuto.
+const NORMAL_TEXTURE = 0.35
+const VAR_LAYERS = [
+  [60, 0.84, 0.84, 0.05], [30, 0.55, 0.40, 0.05], [15, 0.45, 0.20, 0.05], [8, 0.35, 0.23, 0.05],
+  [4.5, 0.10, 0.34, 0.40], [2.6, 0, 0.25, 0.90], [1.5, 0, 0.19, 0.10],
+]
+// Ganancia según la textura, para que la amplitud pedida sea la que se lee en el papel (banda de cada minuto).
+const GAIN_BY_TEXTURE = [[0, 0.469], [0.12, 0.469], [0.2, 0.437], [0.35, 0.379], [0.55, 0.314], [0.75, 0.269], [1, 0.26]]
+const textureGain = (k: number) => {
+  const j = Math.max(1, GAIN_BY_TEXTURE.findIndex(([limit]) => k <= limit))
+  const [k0, g0] = GAIN_BY_TEXTURE[j - 1], [k1, g1] = GAIN_BY_TEXTURE[j]
+  return lerp(g0, g1, (k - k0) / (k1 - k0))
+}
+const variability2 = (x: number, amp: number, texture: number, seed: number) => {
+  const k = clamp(texture, 0, 1)
+  const jagged01 = clamp((k - NORMAL_TEXTURE) / (1 - NORMAL_TEXTURE), 0, 1)
+  // Los dientes finos vienen en ráfagas y la amplitud crece y se calma de a poco; el saltatorio es más parejo.
+  const uneven = 1 - 0.9 * jagged01
+  const burst = clamp(1 + 0.4 * uneven * noise(x, 16, seed + 31), 0.5, 2)
+  const swell = clamp(1 + 0.2 * uneven * noise(x, 75, seed + 4), 0.55, 1.7)
+  let sum = 0, power = 0
+  VAR_LAYERS.forEach(([period, smooth, normal, jagged], j) => {
+    const w = k < NORMAL_TEXTURE ? lerp(smooth, normal, k / NORMAL_TEXTURE) : lerp(normal, jagged, jagged01)
+    sum += w * noise(x, period, seed + j * 3 + 1) * (j >= 4 ? burst : 1)
+    power += w * w
+  })
+  const irregular = sum / Math.sqrt(power) * swell * textureGain(k)
+  // «Liso · sinusoidal»: bajo 12 % aparece una onda regular de unos 4 ciclos por minuto (FIGO: 3 a 5).
+  const regular = 1 - smoothstep(0, 0.12, k)
+  const sine = regular > 0 ? 0.5 * Math.sin(2 * Math.PI * x / 15 + 0.35 * noise(x, 40, seed + 8)) : 0
+  return amp * lerp(irregular, sine, regular)
+}
+// La basal real no es una recta: ondula unos lpm cada pocos minutos (menos si la variabilidad es baja).
+const wander = (x: number, amp: number, seed: number) =>
+  2.6 * clamp(0.35 + amp * 0.054, 0.35, 1.15) * noise(x, 170, seed + 5)
+
+// Un evento listo para dibujar (tiempos en segundos).
+interface Wave {
+  from: number; to: number
+  down: boolean                            // true: baja la FCF; false: la sube
+  size: number                             // lpm pedidos
+  exact: boolean                           // si el trazo debe llegar justo a `size`
+  scale: number
+  at: (x: number, amp: number) => number   // altura en el segundo x (≥ 0); `amp` = variabilidad del tramo
+  keep: (x: number) => number              // parte de la variabilidad que sigue viva adentro (0–1)
+}
+
+const isComplicated = (type: Decel['type']) => type.startsWith('variableComplicated')
+const bump = (from: number, width: number, size: number): Wave => ({
+  from, to: from + width, down: false, size, exact: false, scale: 1, keep: () => 1,
+  at: x => size * Math.sin(Math.PI * clamp((x - from) / width, 0, 1)),
+})
+
+function decelWaves(d: Decel, seed: number): Wave[] {
+  const from = d.time * 60, dur = d.duration, depth = d.depth
+  const wave = (at: Wave['at'], keep: Wave['keep'] = () => 1): Wave =>
+    ({ from, to: from + dur, down: true, size: depth, exact: true, scale: 1, at, keep })
+  // Avance 0→1 en la caída, 1 en el fondo y 1→0 en la recuperación.
+  const progress = (x: number, fall: number, rise: number) => clamp(Math.min((x - from) / fall, (from + dur - x) / rise), 0, 1)
+  // Irregularidad propia del evento; con poca variabilidad la caída sale lisa.
+  const rough = (x: number, slow: number, fast: number) => slow * noise(x, 6.5, seed + 20) + fast * noise(x, 2.4, seed + 21)
+  const liveliness = (amp: number) => clamp(amp / 12, 0, 1.25)
+
+  if (d.type === 'late' || d.type === 'early') {
+    // Siempre simétricas: la caída y la recuperación ocupan media duración cada una.
+    const inner = d.type === 'late' ? clamp((d.innerVar ?? 100) / 100, 0, 1) : 1
+    const p = (x: number) => progress(x, dur / 2, dur / 2)
+    return [wave(
+      (x, amp) => depth * Math.max(0, 0.75 * ease(p(x)) + 0.25 * p(x)
+        + Math.sin(Math.PI / 2 * p(x)) * rough(x, 0.065, 0.03) * liveliness(amp) * inner),
+      x => 1 - (1 - inner) * Math.min(1, 3 * p(x)),
+    )]
+  }
+
+  if (d.type === 'prolonged') {
+    // Cae en cerca de un minuto, ondula abajo y se recupera más lento de lo que cayó.
+    const fall = Math.min(0.27 * dur, 75), rise = Math.min(0.36 * dur, 110)
+    return [wave((x, amp) => {
+      const p = progress(x, fall, rise)
+      return depth * Math.max(0, (0.6 * ease(p) + 0.4 * p) * (0.95 + 0.09 * noise(x, 24, seed + 22))
+        + Math.min(1, 1.6 * p) * rough(x, 0.05, 0.022) * liveliness(amp))
+    })]
+  }
+
+  // Variables: caída abrupta, fondo irregular y recuperación más lenta que la caída.
+  const wantFall = Math.min(d.onset ?? (isComplicated(d.type) ? 10 : 8), 29)
+  const wantRise = Math.min(d.recovery ?? defaultRecovery(d.type, 2), 45)
+  // Si no caben ambas, se acorta primero la recuperación (sin escalón ni bajar de media duración).
+  const fall = Math.min(wantFall, Math.max(dur - wantRise, dur / 2)), rise = Math.min(wantRise, dur - fall)
+  // Complicada: nadir bifásico, con una recuperación parcial que vuelve a caer.
+  const bottom = dur - fall - rise
+  const reboundW = clamp(bottom * 0.35, 0, 12), reboundAt = from + fall + bottom * 0.26
+  const rebound = isComplicated(d.type) ? 0.45 * clamp(reboundW / 10, 0, 1) : 0
+  const waves = [wave((x, amp) => {
+    const p = progress(x, fall, rise)
+    const body = x < from + fall ? ease(p) : 0.5 * ease(p) + 0.5 * p
+    const level = 1 - rebound * Math.sin(Math.PI * clamp((x - reboundAt) / (reboundW || 1), 0, 1)) ** 2
+    return Math.max(0, depth * body * level
+      + Math.min(depth, 45) * Math.min(1, 1.5 * p) * rough(x, 0.11, 0.06) * (0.35 + 0.65 * liveliness(amp)))
+  })]
+  if (d.type === 'variableShoulders') {
+    waves.push(bump(from - 14, 14, d.preShoulder ?? 16))
+    if (d.postShoulder) waves.push(bump(from + dur, 16, d.postShoulder))
+  } else waves.push(bump(from + dur, 14, Math.min(9, depth * 0.12))) // pequeño rebote al recuperar
+  return waves
+}
+
+function accelWave(a: Accel, seed: number): Wave {
+  const from = a.time * 60, dur = a.duration
+  const peak = clamp(0.44 + 0.13 * noise(from, 45, seed + 62), 0.25, 0.7) // la cima no siempre queda al medio
+  const envelope = (x: number) => {
+    const u = clamp((x - from) / dur, 0, 1)
+    return Math.max(0, Math.sin(Math.PI * (u < peak ? 0.5 * u / peak : 0.5 + 0.5 * (u - peak) / (1 - peak))))
+  }
+  return {
+    from, to: from + dur, down: false, size: a.amplitude, exact: true, scale: 1,
+    at: x => {
+      const e = envelope(x)
+      return a.amplitude * Math.max(0, 0.94 * Math.pow(e, 0.7) + e * (0.15 * noise(x, 9, seed + 60) + 0.045 * noise(x, 3, seed + 61)))
+    },
+    keep: x => 1 - 0.5 * envelope(x), // si no, una onda del fondo podría borrarle la cima
+  }
+}
+
+// ── FCF en el tiempo ──────────────────────────────────────
+// Devuelve la función que da la FCF (lpm) en el minuto t = segundo x, o null donde no hay señal.
+// La usan por igual la pantalla y el PNG.
+//
+// Motores: 1 = el original. Lo usan los casos guardados sin marca de motor: NO cambiar sus
+//              funciones (variabilityAt, decelDropAt, accelRiseAt) o dejarían de verse como se guardaron.
+//          2 = el actual. Lo usa todo caso nuevo.
+const ENGINE = 2
+const defaultRecovery = (type: Decel['type'], engine: number) => isComplicated(type) ? 25 : engine >= 2 ? 20 : 12
+
+function fhrSampler(config: CTGConfig): (t: number, x: number) => number | null {
+  const { segments, decels, accels } = config
+  if ((config.engine ?? 1) < 2) return (t, x) => {
+    const sv = getSegmentValues(segments, t)
+    // artefacto: pérdida de señal, con la intensidad del tramo activo en este instante
+    if (sv.artifact > 0 && signalLost(t, sv.artifact)) return null
+    const v    = variabilityAt(x * 0.5, sv.varAmp, sv.stv)
+    const drop = decelDropAt(t, x, decels)
+    const rise = accelRiseAt(t, x, accels)
+    const fhr  = drop > 15
+      ? sv.baseline - drop + hash(x * 0.9) * (sv.varAmp * 0.15)
+      : sv.baseline + v - drop + rise
+    return sv.artifact > 0 ? fhr + artifactNoise(t, x, sv.artifact) : fhr
+  }
+
+  const seed = config.seed ?? 1
+  const waves = [...decels.flatMap(d => decelWaves(d, seed)), ...accels.map(a => accelWave(a, seed))]
+  const background = (x: number, amp: number, k: number, keep: number) =>
+    wander(x, amp, seed) + variability2(x, amp, k, seed) * keep
+
+  // Cada evento se ajusta al fondo que le toca para que su punto extremo quede justo en
+  // basal ± lo pedido: si la tarjeta dice 40 lpm, en el papel se leen 40. Y si la línea vecina
+  // ya venía corrida hacia ese lado, sube lo necesario para que igual se distinga de ella.
+  for (const w of waves) {
+    if (!w.exact) continue
+    const sign = w.down ? -1 : 1
+    let near = 0, n = 0 // nivel medio de la línea visible en el minuto de antes y el de después
+    for (let k = 4; k <= 60; k += 4) for (const x of [w.from - k, w.to + k]) {
+      if (x < 0 || x > config.duration * 60) continue
+      const sv = getSegmentValues(segments, x / 60)
+      near += background(x, sv.varAmp, sv.stv ?? 0.35, 1); n++
+    }
+    near /= n || 1
+    const visible = Math.min(w.size, Math.max(17, (w.down ? 0.75 : 0.9) * w.size))
+    let top = 0, exact = Infinity, seen = Infinity
+    for (let x = Math.ceil(w.from); x <= w.to; x++) {
+      const sv = getSegmentValues(segments, x / 60)
+      const h = w.at(x, sv.varAmp)
+      if (h <= 0) continue
+      const bg = sign * background(x, sv.varAmp, sv.stv ?? 0.35, w.keep(x))
+      top   = Math.max(top, h)
+      exact = Math.min(exact, (w.size - bg) / h)
+      seen  = Math.min(seen, (visible + sign * near - bg) / h)
+    }
+    if (top > 0) w.scale = clamp(Math.max(exact, seen), 0.6 * w.size / top, 1.6 * w.size / top)
+  }
+
+  const shift = seedShift(config)
+  return (t, x) => {
+    const sv = getSegmentValues(segments, t)
+    if (sv.artifact > 0 && signalLost(t + shift / 60, sv.artifact)) return null
+    let fall = 0, lift = 0, keep = 1
+    for (const w of waves) {
+      if (x <= w.from || x >= w.to) continue
+      const h = w.at(x, sv.varAmp) * w.scale
+      if (w.down) fall = Math.max(fall, h)
+      else lift = Math.max(lift, h)
+      keep = Math.min(keep, w.keep(x))
+    }
+    // Durante una desaceleración no se dibujan aceleraciones ni hombros encima.
+    const fhr = sv.baseline + background(x, sv.varAmp, sv.stv ?? 0.35, keep) - fall + lift * (1 - smoothstep(0, 15, fall))
+    return sv.artifact > 0 ? fhr + artifactNoise(t + shift / 60, x + shift, sv.artifact) : fhr
+  }
+}
+// Corrimiento (s) con que la semilla cambia también los huecos de señal y el ruido del TOCO.
+const seedShift = (config: CTGConfig) => (config.engine ?? 1) < 2 ? 0 : (config.seed ?? 1) * 3660
+
 // ── Draw CTG ──────────────────────────────────────────────
 function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
   const { segments, accels, duration, decels, contractions, activeSegTime, paper, tocoSegments, activeTocoSegTime, highlight } = config
@@ -872,13 +1165,14 @@ function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
   })
 
   // TOCO
+  const shift = seedShift(config)
   const tocoPath: { v: number; lost: boolean }[] = []
   for (let x = 0; x < W; x++) {
     const t  = x / PX_PER_MIN
     const tv = getTocoSegmentValues(tocoSegments, t)
-    let toco = tv.tone + tocoNoiseAt(x, tv.noise)
+    let toco = tv.tone + tocoNoiseAt(x + shift, tv.noise)
     contractions.forEach(c => { toco += gaussian(t, c.time, c.duration * 0.48, c.amplitude) })
-    const lost = tv.artifact > 0 && tocoSignalLost(t, tv.artifact)
+    const lost = tv.artifact > 0 && tocoSignalLost(t + shift / 60, tv.artifact)
     tocoPath.push({ v: clamp(toco, 0, 100), lost })
   }
   // Relleno bajo la curva: silueta continua (representa la actividad uterina real,
@@ -902,23 +1196,11 @@ function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
   ctx.strokeStyle = th.fhr; ctx.lineWidth = th.fhrLineWidth
   ctx.shadowColor = th.fhrGlow; ctx.shadowBlur = th.fhrGlowBlur
   ctx.beginPath()
+  const fhrAt = fhrSampler(config)
   let penDown = false
   for (let x = 0; x < W; x++) {
-    const t    = x / PX_PER_MIN
-    const sv   = getSegmentValues(segments, t)
-    // artefacto: pérdida de señal → se interrumpe el trazo (pen-up), intensidad
-    // heredada del punto de quiebre FCF activo en este instante
-    if (sv.artifact > 0 && signalLost(t, sv.artifact)) {
-      penDown = false
-      continue
-    }
-    const v    = variabilityAt(x * 0.5, sv.varAmp, sv.stv)
-    const drop = decelDropAt(t, x, decels)
-    const rise = accelRiseAt(t, x, accels)
-    let fhr = drop > 15
-      ? sv.baseline - drop + hash(x * 0.9) * (sv.varAmp * 0.15)
-      : sv.baseline + v - drop + rise
-    if (sv.artifact > 0) fhr += artifactNoise(t, x, sv.artifact)
+    const fhr = fhrAt(x / PX_PER_MIN, x)
+    if (fhr === null) { penDown = false; continue } // sin señal: se interrumpe el trazo (pen-up)
     const y = fhrToPx(clamp(fhr, FHR_MIN, FHR_MAX))
     if (!penDown) { ctx.moveTo(x, y); penDown = true }
     else ctx.lineTo(x, y)
@@ -1102,14 +1384,15 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
 
   // TOCO (curva) — xSec mantiene el ruido/artefacto calibrado en "segundos"
   // reales, independiente de la resolución de exportación.
+  const shift = seedShift(config)
   const tocoPath: { v: number; lost: boolean }[] = []
   for (let px = 0; px < contentW; px++) {
     const t = px / pxPerMin
     const xSec = t * 60
     const tv = getTocoSegmentValues(tocoSegments, t)
-    let toco = tv.tone + tocoNoiseAt(xSec, tv.noise)
+    let toco = tv.tone + tocoNoiseAt(xSec + shift, tv.noise)
     contractions.forEach(c => { toco += gaussian(t, c.time, c.duration * 0.48, c.amplitude) })
-    const lost = tv.artifact > 0 && tocoSignalLost(t, tv.artifact)
+    const lost = tv.artifact > 0 && tocoSignalLost(t + shift / 60, tv.artifact)
     tocoPath.push({ v: clamp(toco, 0, 100), lost })
   }
   ctx.fillStyle = th.tocoFill
@@ -1131,19 +1414,12 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
   ctx.strokeStyle = th.fhr; ctx.lineWidth = th.fhrLineWidth
   ctx.shadowColor = th.fhrGlow; ctx.shadowBlur = th.fhrGlowBlur
   ctx.beginPath()
+  const fhrAt = fhrSampler(config)
   let penDown = false
   for (let px = 0; px < contentW; px++) {
     const t = px / pxPerMin
-    const xSec = t * 60
-    const sv   = getSegmentValues(segments, t)
-    if (sv.artifact > 0 && signalLost(t, sv.artifact)) { penDown = false; continue }
-    const v    = variabilityAt(xSec * 0.5, sv.varAmp, sv.stv)
-    const drop = decelDropAt(t, xSec, decels)
-    const rise = accelRiseAt(t, xSec, accels)
-    let fhr = drop > 15
-      ? sv.baseline - drop + hash(xSec * 0.9) * (sv.varAmp * 0.15)
-      : sv.baseline + v - drop + rise
-    if (sv.artifact > 0) fhr += artifactNoise(t, xSec, sv.artifact)
+    const fhr = fhrAt(t, t * 60)
+    if (fhr === null) { penDown = false; continue }
     const x = axisW + px
     const y = fhrToPxL(clamp(fhr, FHR_MIN, FHR_MAX))
     if (!penDown) { ctx.moveTo(x, y); penDown = true }
@@ -1273,16 +1549,12 @@ function SelectField<T extends string>({ label, value, options, onChange }: {
 }
 
 // ── AssistedPanel (modo Asistido) ──────────────────────────
-function AssistedPanel({ onGenerate, hasExistingWork }: {
-  onGenerate: (p: AssistedParams) => void; hasExistingWork: boolean
+function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
+  params: AssistedParams; onChange: (p: AssistedParams) => void
+  onGenerate: () => void; hasExistingWork: boolean
 }) {
   const U = useUI()
-  const [p, setP] = useState<AssistedParams>({
-    duration: 20, baseline: 140, varBand: 'normal', accelBand: 'ocasionales',
-    contrFreq10: 3, contrIntensidad: 'normal',
-    decelType: 'late', decelSeveridad: 'moderada', decelFrecuencia: 'recurrentes',
-  })
-  const set = <K extends keyof AssistedParams>(k: K, v: AssistedParams[K]) => setP(prev => ({ ...prev, [k]: v }))
+  const set = <K extends keyof AssistedParams>(k: K, v: AssistedParams[K]) => onChange({ ...p, [k]: v })
 
   return (
     <div className="flex-1 px-3.5 py-3 overflow-y-auto">
@@ -1340,7 +1612,7 @@ function AssistedPanel({ onGenerate, hasExistingWork }: {
         </p>
       )}
       <button
-        onClick={() => onGenerate(p)}
+        onClick={onGenerate}
         className="w-full py-2.5 rounded-lg text-white text-xs font-semibold transition-colors mt-2"
         style={{ background: U.exportPrimaryBg }}
       >Generar propuesta</button>
@@ -1360,8 +1632,8 @@ function SectionTitle({ children, color }: { children: React.ReactNode; color?: 
 }
 
 // ── DecelCard ─────────────────────────────────────────────
-function DecelCard({ decel, index, decels, contractions, segments, onChange, onRemove, onDuplicate, selected, onSelect }: {
-  decel: Decel; index: number; decels: Decel[]; contractions: Contraction[]; segments: Segment[]
+function DecelCard({ decel, index, decels, contractions, segments, engine, onChange, onRemove, onDuplicate, selected, onSelect }: {
+  decel: Decel; index: number; decels: Decel[]; contractions: Contraction[]; segments: Segment[]; engine: number
   onChange: (d: Decel) => void; onRemove: () => void; onDuplicate: () => void
   selected: boolean; onSelect: () => void
 }) {
@@ -1371,7 +1643,7 @@ function DecelCard({ decel, index, decels, contractions, segments, onChange, onR
     // onset/recovery se resetean a "sin definir" en cada cambio de tipo para que
     // el valor por defecto de caída/recuperación del tipo nuevo se muestre bien
     // (si no, el valor explícito que trae el botón "+ Agregar" se quedaba pegado).
-    onChange({ ...decel, onset: undefined, recovery: undefined, type: newType, ...defaults })
+    onChange({ ...decel, onset: undefined, recovery: undefined, innerVar: undefined, type: newType, ...defaults })
   }
   return (
     <div data-card={`decel-${index}`} onClick={onSelect} className="rounded-lg p-3 mb-2 border-2 transition-colors"
@@ -1403,12 +1675,12 @@ function DecelCard({ decel, index, decels, contractions, segments, onChange, onR
           <option value="variableShoulders">Barorreceptora con hombros</option>
           <option value="late">Tardía (quimiorreceptora) — nadir 1 min después del acmé</option>
           <option value="early">Precoz (espejo) — nadir coincide con el acmé</option>
-          <option value="prolonged">Prolongada (3 min)</option>
+          <option value="prolonged">Prolongada (4 min)</option>
         </select>
       </div>
       <div className="grid grid-cols-3 gap-2">
         <NumberInput label="Inicio (min)"    value={decel.time}     min={0.5} max={60}  step={0.5} onChange={v => onChange({ ...decel, time: v })} />
-        <NumberInput label="Profund. (lpm)"  value={decel.depth}    min={10}  max={90}  step={5}   onChange={v => onChange({ ...decel, depth: v })} />
+        <NumberInput label="Profund. (lpm)"  value={decel.depth}    min={10}  max={150} step={5}   onChange={v => onChange({ ...decel, depth: v })} />
         <NumberInput label="Duración (seg)"  value={decel.duration} min={15}  max={300} step={5}   onChange={v => onChange({ ...decel, duration: v })} />
       </div>
       {(decel.type === 'early' || decel.type === 'late') && (
@@ -1417,13 +1689,20 @@ function DecelCard({ decel, index, decels, contractions, segments, onChange, onR
           (siempre la mitad de la duración total, para mantener la forma simétrica — cambia "Duración" para ajustarlas)
         </p>
       )}
-      {(decel.type === 'variable' || decel.type === 'variableComplicated' || decel.type === 'variableComplicatedDuration'
-        || decel.type === 'variableComplicatedDepth' || decel.type === 'variableComplicatedAmplitude'
-        || decel.type === 'variableShoulders') && (() => {
-        const isComplicated = decel.type === 'variableComplicated' || decel.type === 'variableComplicatedDuration'
-          || decel.type === 'variableComplicatedDepth' || decel.type === 'variableComplicatedAmplitude'
-        const defOnset = isComplicated ? 10 : 8
-        const defRecov = isComplicated ? 25 : 12
+      {decel.type === 'late' && engine === ENGINE && (() => {
+        const inner = decel.innerVar ?? 100
+        return (
+          <Slider
+            label="Variabilidad en la desaceleración" value={inner}
+            min={0} max={100} step={10} unit="%" color={U.accent}
+            note={inner >= 70 ? 'conservada' : inner >= 30 ? 'reducida' : 'muy reducida'}
+            onChange={v => onChange({ ...decel, innerVar: v })}
+          />
+        )
+      })()}
+      {decel.type.startsWith('variable') && (() => {
+        const defOnset = isComplicated(decel.type) ? 10 : 8
+        const defRecov = defaultRecovery(decel.type, engine)
         return (
           <div className="mt-2">
             <Slider
@@ -1656,6 +1935,14 @@ export default function App() {
   const [paper,         setPaper]         = useState(true)
   const [darkUI,        setDarkUI]        = useState(false)
   const [sidebarTab,    setSidebarTab]    = useState<'asistido' | 'trazado' | 'accels' | 'decels' | 'contracciones'>('trazado')
+  // Dibujo del caso: motor y versión. «Otra versión» avanza la semilla sin perder las anteriores.
+  const [engine,        setEngine]        = useState(ENGINE)
+  const [fromOldEngine, setFromOldEngine] = useState(false) // importado del motor 1: puede ir y volver entre motores
+  const [seedBase,      setSeedBase]      = useState(() => 1 + Date.now() % 9999) // caso nuevo, ondas nuevas (queda en el JSON)
+  const [version,       setVersion]       = useState(1)
+  const seed = seedForVersion(seedBase, version)
+  const [assistedParams, setAssistedParams] = useState(ASSISTED_START)
+  const [generated,     setGenerated]     = useState<{ params: AssistedParams; proposal: AssistedProposal } | null>(null)
   const [showSplash,     setShowSplash]     = useState(true)
   const [splashVisible,  setSplashVisible]  = useState(true)
 
@@ -1728,9 +2015,28 @@ export default function App() {
       activeSegTime: activeSeg?.time ?? 0,
       paper,
       tocoSegments, activeTocoSegTime: activeTocoSeg?.time ?? 0,
-      highlight,
+      highlight, engine, seed,
     })
-  }, [segments, accels, duration, decels, contractions, activeSegId, paper, tocoSegments, activeTocoSegId, highlight])
+  }, [segments, accels, duration, decels, contractions, activeSegId, paper, tocoSegments, activeTocoSegId, highlight, engine, seed])
+
+  const showProposal = (params: AssistedParams, v: number) => {
+    const proposal = generateAssistedProposal(params, v)
+    setGenerated({ params, proposal })
+    setSelection(null)
+    setDuration(params.duration)
+    setSegments(proposal.segments); setActiveSegId(0)
+    setTocoSegments(proposal.tocoSegments); setActiveTocoSegId(0)
+    setAccels(proposal.accels); setDecels(proposal.decels); setContractions(proposal.contractions)
+    setEngine(ENGINE); setFromOldEngine(false)
+    setSeedBase(assistedSeed(params)); setVersion(v)
+  }
+  // Mientras la propuesta de Asistido siga sin retoques, otra versión cambia también sus eventos.
+  // Con cambios hechos a mano (o en un caso manual o importado), solo cambia las ondas.
+  const untouched = !!generated && duration === generated.params.duration
+    && segments === generated.proposal.segments && tocoSegments === generated.proposal.tocoSegments
+    && accels === generated.proposal.accels && decels === generated.proposal.decels
+    && contractions === generated.proposal.contractions
+  const goToVersion = (v: number) => untouched ? showProposal(generated!.params, v) : setVersion(v)
 
   const updateSeg = (field: keyof Segment, value: number) => {
     setSegments(prev => prev.map(s => s.id === activeSegId ? { ...s, [field]: value } : s))
@@ -1858,6 +2164,7 @@ export default function App() {
     if (name === null) return
     const blob = new Blob([JSON.stringify({
       name,
+      engine, ...(engine === ENGINE ? { seed } : {}),
       segments, accels, duration, decels, contractions,
       tocoSegments,
     }, null, 2)], { type: 'application/json' })
@@ -1878,6 +2185,8 @@ export default function App() {
       setSegments(c.segments); setActiveSegId(c.segments[0].id)
       setTocoSegments(c.tocoSegments); setActiveTocoSegId(c.tocoSegments[0].id)
       setAccels(c.accels); setDecels(c.decels); setContractions(c.contractions)
+      setEngine(c.engine); setFromOldEngine(c.engine !== ENGINE)
+      setSeedBase(c.seed); setVersion(1); setGenerated(null)
       setCaseName(c.name ?? file.name.replace(/\.json$/i, ''))
       setSelection(null)
       setShowWelcome(false)
@@ -1892,6 +2201,7 @@ export default function App() {
       segments, accels, duration, decels, contractions,
       activeSegTime: 0, paper: true,
       tocoSegments, activeTocoSegTime: 0,
+      engine, seed,
     })
     exportCanvas.toBlob(blob => {
       if (!blob) return
@@ -1974,19 +2284,8 @@ export default function App() {
         {sidebarTab === 'asistido' && (
           <AssistedPanel
             hasExistingWork={segments.length > 1 || decels.length > 0 || accels.length > 0 || contractions.length > 0}
-            onGenerate={params => {
-              const proposal = generateAssistedProposal(params)
-              setSelection(null)
-              setSegments(proposal.segments)
-              setActiveSegId(0)
-              setAccels(proposal.accels)
-              setDecels(proposal.decels)
-              setContractions(proposal.contractions)
-              setTocoSegments(proposal.tocoSegments)
-              setActiveTocoSegId(0)
-              setDuration(params.duration)
-              setSidebarTab('trazado')
-            }}
+            params={assistedParams} onChange={setAssistedParams}
+            onGenerate={() => { showProposal(assistedParams, 1); setSidebarTab('trazado') }}
           />
         )}
 
@@ -1996,6 +2295,40 @@ export default function App() {
             <SectionTitle>Duración del trazado</SectionTitle>
             <Slider label="Duración" value={duration} min={5} max={40} unit="min" onChange={setDuration} />
             <Toggle label="Papel real (impresión)" value={paper} onChange={setPaper} />
+
+            <SectionTitle>Versión del trazado</SectionTitle>
+            {engine === ENGINE ? (
+              <div className="mb-3">
+                <button onClick={() => goToVersion(version + 1)}
+                  className="w-full py-2 rounded-lg border text-xs font-semibold transition-colors"
+                  style={{ borderColor: U.accent, color: U.accentActive, background: U.editBg }}
+                >↻  Otra versión</button>
+                <p className="text-[11px] mt-1.5" style={{ color: U.textMuted }}>
+                  Versión {version}
+                  {version > 1 && <> · <button onClick={() => goToVersion(version - 1)} className="underline" style={{ color: U.accentActive }}>Volver a la anterior</button></>}
+                </p>
+                <p className="text-[11px] mt-0.5" style={{ color: U.textFaint }}>
+                  {untouched
+                    ? 'Mismo caso, otro dibujo: cambian las ondas y también cada contracción, aceleración y desaceleración.'
+                    : 'Cambian solo las ondas de la línea. Tus contracciones, aceleraciones y desaceleraciones quedan como están.'}
+                </p>
+                {fromOldEngine && (
+                  <button onClick={() => setEngine(1)} className="text-[11px] mt-1.5 underline" style={{ color: U.accentActive }}>
+                    Volver al motor anterior
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="mb-3">
+                <p className="text-[11px] mb-1.5" style={{ color: U.textMuted }}>
+                  Este caso se hizo con el motor anterior y se ve igual que cuando lo guardaste.
+                </p>
+                <button onClick={() => setEngine(ENGINE)}
+                  className="w-full py-2 rounded-lg border text-xs font-semibold transition-colors"
+                  style={{ borderColor: U.accent, color: U.accentActive, background: U.editBg }}
+                >Usar el motor nuevo</button>
+              </div>
+            )}
 
             <SectionTitle color={U.accent}>Tramos FCF ({segments.length})</SectionTitle>
             <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona FCF del trazado para iniciar un tramo nuevo</p>
@@ -2092,7 +2425,7 @@ export default function App() {
                 // Primera en el min 5; cada siguiente, 5 min después de la anterior.
                 const nextTime = a.length === 0 ? 5 : a[a.length - 1].time + 5
                 const time = parseFloat(Math.min(nextTime, duration - 0.5).toFixed(1))
-                return [...a, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: 30 }]
+                return [...a, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: ACCEL_DEFAULT_DURATION }]
               })}
               className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-emerald-500 hover:text-emerald-500 transition-colors mt-1"
               style={{ borderColor: U.dashed, color: U.textMuted }}
@@ -2105,7 +2438,7 @@ export default function App() {
           <div className="flex-1 px-3.5 py-3">
             {decels.map((d, i) => (
               <DecelCard
-                key={i} decel={d} index={i} decels={decels} contractions={contractions} segments={segments}
+                key={i} decel={d} index={i} decels={decels} contractions={contractions} segments={segments} engine={engine}
                 onChange={v => setDecels(prev => prev.map((x, j) => j === i ? v : x))}
                 onRemove={() => { setSelection(null); setDecels(prev => prev.filter((_, j) => j !== i)) }}
                 selected={isSelected('decel', i)} onSelect={() => selectElement('decel', i, 'card')}
@@ -2129,7 +2462,7 @@ export default function App() {
                   nextTime = last.time + last.duration / 60 + 2
                 }
                 nextTime = Math.min(parseFloat(nextTime.toFixed(1)), duration - 0.5)
-                return [...d, { type: 'variable', time: nextTime, depth: 35, duration: 45, onset: 8, recovery: 12 }]
+                return [...d, { ...blankDecel('variable', nextTime), onset: 8, recovery: defaultRecovery('variable', engine) }]
               })}
               className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-cyan-500 hover:text-cyan-500 transition-colors mt-1"
               style={{ borderColor: U.dashed, color: U.textMuted }}
