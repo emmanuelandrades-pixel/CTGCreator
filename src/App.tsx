@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, createContext, useContext } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext } from 'react'
 
 // ── Tema de interfaz (claro «gris suave» / oscuro) ────────
 // Independiente del estilo del trazado (papel/pantalla). Mantiene la paleta
@@ -91,10 +91,13 @@ interface Accel {
   amplitude: number // altura en lpm sobre la basal
   duration: number  // duración en segundos
 }
+// Formas de contracción que se pueden elegir (ver contractionWave).
+type ContractionShape = 'natural' | 'bell' | 'slow' | 'plateau' | 'double' | 'pushing'
 interface Contraction {
-  time: number
-  duration: number
-  amplitude: number
+  time: number      // minuto del acmé
+  duration: number  // en minutos
+  amplitude: number // mmHg en el acmé, sobre el tono basal
+  shape?: ContractionShape // sin valor = simétrica ('bell'), como se dibujaban todas antes
 }
 interface TocoSegment {
   id: number
@@ -125,6 +128,8 @@ const smoothstep = (a: number, b: number, t: number) => { const x = Math.max(0, 
 const clamp      = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 const gaussian   = (x: number, c: number, w: number, a: number) => a * Math.exp(-0.5 * ((x - c) / w) ** 2)
 const lerp       = (a: number, b: number, t: number) => a + (b - a) * t
+
+const DURATION_MAX = 120 // minutos que puede durar un trazado
 
 const FHR_MIN  = 30
 const FHR_MAX  = 240
@@ -284,15 +289,30 @@ interface AssistedParams {
   accelBand: AccelBand
   contrFreq10: number        // contracciones por 10 min
   contrIntensidad: ContrIntensidad
+  contrForma: ContractionShape
   decelType: Decel['type'] | 'ninguna'
   decelSeveridad: DecelSeveridad
   decelFrecuencia: DecelFrecuencia
 }
 
+// Valores por defecto de una contracción (todos los modos).
+const CONTR_FIRST_TIME = 1          // minuto de la primera
+const CONTR_DEFAULT_DURATION = 0.5  // min
+const CONTR_DEFAULT_AMPLITUDE = 75  // mmHg
+const CONTR_DEFAULT_SHAPE: ContractionShape = 'natural'
+const CONTR_SHAPES: { value: ContractionShape; label: string }[] = [
+  { value: 'natural', label: 'Natural (cada una distinta)' },
+  { value: 'bell',    label: 'Simétrica (campana)' },
+  { value: 'slow',    label: 'Relajación lenta' },
+  { value: 'plateau', label: 'Sostenida (en meseta)' },
+  { value: 'double',  label: 'Doble (acoplada)' },
+  { value: 'pushing', label: 'Con pujos (expulsivo)' },
+]
+
 const ASSISTED_START: AssistedParams = {
   duration: 20, baseline: 140, varBand: 'normal', accelBand: 'ocasionales',
-  contrFreq10: 3, contrIntensidad: 'normal',
-  decelType: 'late', decelSeveridad: 'moderada', decelFrecuencia: 'recurrentes',
+  contrFreq10: 3, contrIntensidad: 'normal', contrForma: CONTR_DEFAULT_SHAPE,
+  decelType: 'ninguna', decelSeveridad: 'moderada', decelFrecuencia: 'recurrentes',
 }
 
 const VAR_BAND_VALUES: Record<VarBand, { varAmp: number; stv: number }> = {
@@ -315,18 +335,14 @@ function round2(n: number) { return parseFloat(n.toFixed(2)) }
 // Semilla: número que elige el dibujo de un caso. La versión 1 de una propuesta sale de sus propios
 // parámetros; cada versión siguiente avanza un paso fijo, así que siempre se puede volver a la anterior.
 const seedForVersion = (base: number, version: number) => base + (version - 1) * 1237
-const assistedSeed = (p: AssistedParams) => {
+// La forma de las contracciones no entra en la semilla: cambiarla deja igual el resto del caso.
+const assistedSeed = ({ contrForma, ...p }: AssistedParams) => {
   let h = 7
   for (const ch of JSON.stringify(Object.entries(p).sort())) h = (h * 31 + ch.charCodeAt(0)) % 9973
   return h + 1
 }
 // Variación repetible entre −1 y 1 para el elemento i; `trait` separa una característica de otra.
 const vary = (seed: number, trait: number, i: number) => 2 * hash(seed * 0.7193 + trait * 57.31 + i * 3.77)
-
-// Valores por defecto de una contracción (todos los modos).
-const CONTR_FIRST_TIME = 1          // minuto de la primera
-const CONTR_DEFAULT_DURATION = 0.5  // min
-const CONTR_DEFAULT_AMPLITUDE = 75  // mmHg
 
 function buildAssistedContractions(p: AssistedParams, seed: number): Contraction[] {
   const spacing = 10 / p.contrFreq10
@@ -342,6 +358,7 @@ function buildAssistedContractions(p: AssistedParams, seed: number): Contraction
       time,
       duration: round2(CONTR_DEFAULT_DURATION * (1 + 0.2 * vary(seed, 2, i))),
       amplitude: Math.round(amplitude + spread * vary(seed, 3, i)),
+      shape: p.contrForma,
     })
   }
 }
@@ -487,6 +504,9 @@ function parseCaseFile(text: string): { ok: true; data: CaseFile } | { ok: false
   const badType = (raw.decels as any[]).findIndex(d => !DECEL_TYPES.includes(d.type))
   if (badType >= 0) return { ok: false, error: `Desaceleración n.º ${badType + 1}: tipo desconocido ("${raw.decels[badType].type}").` }
 
+  const badShape = (raw.contractions as any[]).findIndex(c => c.shape !== undefined && !CONTR_SHAPES.some(o => o.value === c.shape))
+  if (badShape >= 0) return { ok: false, error: `Contracción n.º ${badShape + 1}: forma desconocida ("${raw.contractions[badShape].shape}").` }
+
   const byTime = <T extends { time: number }>(l: T[]) => [...l].sort((a, b) => a.time - b.time)
   return {
     ok: true,
@@ -511,6 +531,10 @@ function caseFileName(name: string, ext: string) {
 // ── Selección de elementos en el trazado ──────────────────
 type ElementKind = 'decel' | 'accel' | 'contr'
 interface Selection { kind: ElementKind; index: number; source: 'trace' | 'card' }
+const FIRST_CARDS: Record<ElementKind, number> = { decel: 0, accel: 0, contr: 0 }
+const HIGHLIGHT_COLOR: Record<ElementKind, string> = {
+  decel: 'rgba(168,85,247,0.13)', accel: 'rgba(16,185,129,0.13)', contr: 'rgba(245,158,11,0.16)',
+}
 
 const DECEL_SHORT_NAME: Record<Decel['type'], string> = {
   variable: 'Barorreceptora simple',
@@ -526,8 +550,9 @@ const DECEL_SHORT_NAME: Record<Decel['type'], string> = {
 function elementSpan(kind: ElementKind, el: Decel | Accel | Contraction): [number, number] {
   if (kind === 'contr') {
     const c = el as Contraction
-    const half = Math.max(c.duration, 0.4) // la gaussiana se ve ~±1 duración alrededor del acmé
-    return [c.time - half, c.time + half]
+    // Cuántas duraciones se ve antes y después del acmé.
+    const [before, after] = { natural: [1, 1.4], bell: [1, 1], slow: [0.8, 1.7], plateau: [1, 1], double: [1, 2.3], pushing: [1.1, 1.1] }[c.shape ?? 'bell']
+    return [c.time - Math.max(before * c.duration, 0.4), c.time + Math.max(after * c.duration, 0.4)]
   }
   if (kind === 'accel') { const a = el as Accel; return [a.time, a.time + a.duration / 60] }
   const d = el as Decel
@@ -836,11 +861,26 @@ function tocoSignalLost(t: number, level: number) {
 
 // Ruido suave que no se repite: un valor al azar cada `period` segundos, unidos por una curva.
 // `stream` elige la secuencia. Promedio 0, desviación estándar 1.
-const noise = (x: number, period: number, stream: number) => {
+const computeNoise = (x: number, period: number, stream: number) => {
   const u = x / period, i = Math.floor(u), f = u - i
   const knot = (j: number) => hash((i + j) * 1.618 + stream * 37.719 + period * 3.1)
   const a = knot(-1), b = knot(0), c = knot(1), d = knot(2)
   return (b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))) / 0.262
+}
+// La pantalla pide siempre los mismos segundos enteros: se recuerdan, para que mover una barra
+// en un trazado largo no obligue a calcular toda la línea otra vez.
+const noiseMemo = new Map<number, Map<number, Float64Array>>() // stream → period → valor en cada segundo
+const noise = (x: number, period: number, stream: number) => {
+  if (!(x >= 0 && x < DURATION_MAX * 60 && Number.isInteger(x))) return computeNoise(x, period, stream)
+  let byPeriod = noiseMemo.get(stream)
+  if (!byPeriod) {
+    if (noiseMemo.size >= 60) noiseMemo.clear() // otros casos u otras versiones ya vistas
+    noiseMemo.set(stream, byPeriod = new Map())
+  }
+  let values = byPeriod.get(period)
+  if (!values) byPeriod.set(period, values = new Float64Array(DURATION_MAX * 60).fill(NaN))
+  const known = values[x]
+  return known === known ? known : (values[x] = computeNoise(x, period, stream)) // NaN = aún sin calcular
 }
 const ease = (p: number) => smoothstep(0, 1, p)
 
@@ -1047,9 +1087,77 @@ function fhrSampler(config: CTGConfig): (t: number, x: number) => number | null 
 // Corrimiento (s) con que la semilla cambia también los huecos de señal y el ruido del TOCO.
 const seedShift = (config: CTGConfig) => (config.engine ?? 1) < 2 ? 0 : (config.seed ?? 1) * 3660
 
+// ── TOCO en el tiempo ─────────────────────────────────────
+// Contracción lista para dibujar (tiempos en minutos, altura en mmHg).
+interface ContractionWave { from: number; to: number; at: (t: number) => number }
+
+// Formas vistas en 1.351 contracciones de 62 partos (FHRMA). En todas, el acmé cae en `time` y llega
+// justo a `amplitude`, y la duración es, como siempre, cerca del ancho a media altura.
+function contractionWave(c: Contraction, seed: number): ContractionWave {
+  const shape = c.shape ?? 'bell', sigma = c.duration * 0.48
+  if (shape === 'bell') return { from: c.time - 9 * sigma, to: c.time + 9 * sigma, at: t => gaussian(t, c.time, sigma, c.amplitude) }
+
+  const half = 1.1774 * sigma // del acmé a media altura
+  // Rasgo propio de esta contracción; cambia de a poco al moverla.
+  const luck = (trait: number, spread: number) => spread * clamp(noise(c.time * 60, 100, seed + 80 + trait), -1.8, 1.8)
+  // Colina de altura 1 que a ±1 mide la mitad: flat 2 = campana, más alto = tope más plano.
+  const hill = (z: number, flat = 2) => Math.pow(0.5, Math.pow(Math.abs(z), flat))
+  const join = (a: number, b: number) => a + b - a * b // suma dos colinas sin pasar de 1
+  const wave = (level: (z: number, x: number) => number): ContractionWave => ({
+    from: c.time - 5 * half, to: c.time + 7 * half,
+    at: t => c.amplitude * level((t - c.time) / half, t * 60),
+  })
+
+  if (shape === 'natural' || shape === 'slow') {
+    // Sube más rápido de lo que se relaja y deja una cola; algunas naturales traen un repunte chico al final.
+    const slow = shape === 'slow'
+    const lean = slow ? 0.34 + luck(0, 0.03) : 0.02 + luck(0, 0.09)
+    const flat = 2.05 + luck(1, slow ? 0.12 : 0.3)
+    const tail = Math.max(0, slow ? 0.17 + luck(2, 0.03) : 0.09 + luck(2, 0.04))
+    const hump = slow ? 0 : Math.max(0, luck(3, 0.12) - 0.06), humpAt = 3.1 + luck(4, 0.25)
+    return wave((z, x) => {
+      const body = join(hill(z / (z < 0 ? 1 - lean : 1 + lean), flat), tail * hill((z - 2.2) / 1.25))
+      return Math.max(0, join(body, hump * hill((z - humpAt) / 0.6)) + (slow ? 0.16 : 0.1) * body * (1 - body) * noise(x, 7, seed + 90))
+    })
+  }
+  if (shape === 'plateau') {
+    const lean = luck(0, 0.05), flat = 6 + luck(1, 0.7)
+    return wave((z, x) => hill(z / (z < 0 ? 1 - lean : 1 + lean), flat)
+      * (1 - 0.025 * (1 + clamp(noise(x, 8, seed + 90), -1, 1)) * (1 - hill(z / 0.15))))
+  }
+  if (shape === 'double') {
+    // Un segundo acmé, más bajo, antes de que la primera alcance a relajarse.
+    const gap = 2.4 + luck(0, 0.15), second = 0.78 + luck(1, 0.08)
+    return wave(z => join(hill(z / 0.85), second * hill((z - gap) / 0.85)))
+  }
+  // Con pujos: puntas breves cada 10 a 17 s sobre el cuerpo de la contracción.
+  const every = clamp(0.62 * half * 60, 10, 17) * (1 + luck(0, 0.06)) / 60 / half
+  const body = (z: number) => 0.62 * hill(z / 1.1, 2.6)
+  const pushes: { z: number; rise: number }[] = []
+  for (let i = -Math.floor(1.15 / every); i * every <= 1.15; i++) {
+    const z = i * every
+    pushes.push({ z, rise: (i === 0 ? 1 : clamp(0.95 - 0.2 * z * z + luck(5 + i, 0.06), 0.5, 0.98)) - body(z) })
+  }
+  return wave(z => body(z) + Math.max(...pushes.map(p => p.rise * hill((z - p.z) / (0.28 * every)))))
+}
+
+// Devuelve la función que da la presión (mmHg) en el minuto t = segundo x, y si ahí se perdió la señal.
+// La usan por igual la pantalla y el PNG.
+function tocoSampler(config: CTGConfig): (t: number, x: number) => { v: number; lost: boolean } {
+  const { contractions, tocoSegments } = config
+  const shift = seedShift(config)
+  const waves = contractions.map(c => contractionWave(c, (config.engine ?? 1) < 2 ? 1 : config.seed ?? 1))
+  return (t, x) => {
+    const tv = getTocoSegmentValues(tocoSegments, t)
+    let toco = tv.tone + tocoNoiseAt(x + shift, tv.noise)
+    for (const w of waves) if (t > w.from && t < w.to) toco += w.at(t)
+    return { v: clamp(toco, 0, 100), lost: tv.artifact > 0 && tocoSignalLost(t + shift / 60, tv.artifact) }
+  }
+}
+
 // ── Draw CTG ──────────────────────────────────────────────
 function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
-  const { segments, accels, duration, decels, contractions, activeSegTime, paper, tocoSegments, activeTocoSegTime, highlight } = config
+  const { segments, duration, activeSegTime, paper, tocoSegments, activeTocoSegTime, highlight } = config
   const th = theme(paper)
   const W = Math.round(duration * PX_PER_MIN)
   canvas.width  = W
@@ -1165,16 +1273,9 @@ function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
   })
 
   // TOCO
-  const shift = seedShift(config)
+  const tocoAt = tocoSampler(config)
   const tocoPath: { v: number; lost: boolean }[] = []
-  for (let x = 0; x < W; x++) {
-    const t  = x / PX_PER_MIN
-    const tv = getTocoSegmentValues(tocoSegments, t)
-    let toco = tv.tone + tocoNoiseAt(x + shift, tv.noise)
-    contractions.forEach(c => { toco += gaussian(t, c.time, c.duration * 0.48, c.amplitude) })
-    const lost = tv.artifact > 0 && tocoSignalLost(t + shift / 60, tv.artifact)
-    tocoPath.push({ v: clamp(toco, 0, 100), lost })
-  }
+  for (let x = 0; x < W; x++) tocoPath.push(tocoAt(x / PX_PER_MIN, x))
   // Relleno bajo la curva: silueta continua (representa la actividad uterina real,
   // independiente de si el transductor perdió contacto)
   ctx.fillStyle = th.tocoFill
@@ -1234,7 +1335,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 }
 
 async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> {
-  const { segments, accels, duration, decels, contractions, tocoSegments } = config
+  const { duration } = config
   const th = theme(true) // siempre estilo papel: pensado para imprimir
 
   const pxCm = EXPORT_PX_CM
@@ -1382,19 +1483,10 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
     // si el logo no carga (offline, etc.) se omite sin romper la exportación
   }
 
-  // TOCO (curva) — xSec mantiene el ruido/artefacto calibrado en "segundos"
-  // reales, independiente de la resolución de exportación.
-  const shift = seedShift(config)
+  // TOCO (curva)
+  const tocoAt = tocoSampler(config)
   const tocoPath: { v: number; lost: boolean }[] = []
-  for (let px = 0; px < contentW; px++) {
-    const t = px / pxPerMin
-    const xSec = t * 60
-    const tv = getTocoSegmentValues(tocoSegments, t)
-    let toco = tv.tone + tocoNoiseAt(xSec + shift, tv.noise)
-    contractions.forEach(c => { toco += gaussian(t, c.time, c.duration * 0.48, c.amplitude) })
-    const lost = tv.artifact > 0 && tocoSignalLost(t + shift / 60, tv.artifact)
-    tocoPath.push({ v: clamp(toco, 0, 100), lost })
-  }
+  for (let px = 0; px < contentW; px++) tocoPath.push(tocoAt(px / pxPerMin, px / pxPerMin * 60))
   ctx.fillStyle = th.tocoFill
   ctx.beginPath()
   tocoPath.forEach((p, i) => { const x = axisW + i, y = tocoToPxL(p.v); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y) })
@@ -1465,27 +1557,105 @@ function addPhysChunk(pngBytes: Uint8Array, dpi: number): Uint8Array {
 }
 
 // ── Slider ────────────────────────────────────────────────
-function Slider({ label, value, min, max, step = 1, unit = '', onChange, color, note }: {
-  label: string; value: number; min: number; max: number; step?: number
+const TOCO_COLOR = '#d97706', ACCEL_COLOR = '#059669'
+// Barra igual en todos los navegadores (la propia del navegador pone un fondo casi negro con los colores claros).
+const RANGE_CSS = `
+  .ctg-range { -webkit-appearance: none; appearance: none; height: 5px; border-radius: 99px; cursor: pointer; }
+  .ctg-range::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(15,23,42,0.18); }
+  .ctg-range::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(15,23,42,0.18); }
+`
+// Botón − o +: un toque avanza un paso; si se mantiene apretado, sigue avanzando.
+function StepButton({ sign, name, onStep }: { sign: '−' | '+'; name: string; onStep: () => boolean }) {
+  const U = useUI()
+  const step = useRef(onStep)
+  step.current = onStep // la del último dibujo, con el valor al día
+  const timer = useRef(0)
+  const stop = () => window.clearTimeout(timer.current)
+  useEffect(() => stop, [])
+  const press = (wait: number) => { if (step.current()) timer.current = window.setTimeout(press, wait, 70) }
+  return (
+    <button
+      type="button" aria-label={name}
+      onPointerDown={ev => { if (ev.button === 0) press(400) }}
+      onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
+      onClick={ev => { if (ev.detail === 0) step.current() }} // con el teclado o un lector de pantalla
+      className="w-6 h-6 shrink-0 rounded-md border flex items-center justify-center text-base leading-none select-none touch-manipulation hover:opacity-70"
+      style={{ borderColor: U.borderStrong, background: U.inputBg, color: U.text }}
+    >{sign}</button>
+  )
+}
+
+// Todos los números del panel se ajustan igual: escribiendo el valor, con − / + o con la barra.
+// `step` es el paso de la barra y `jump` el de los botones, que además redondean (37 → 40).
+// Con `typedMax` se puede escribir un valor mayor que el tope de la barra.
+function Slider({ label, value, min, max, step = 1, jump = step, typedMax = max, unit = '', onChange, color, note }: {
+  label: string; value: number; min: number; max: number; step?: number; jump?: number; typedMax?: number
   unit?: string; onChange: (v: number) => void; color?: string; note?: string
 }) {
   const U = useUI()
   const c = color ?? U.accent
+  const [draft, setDraft] = useState<string | null>(null) // número a medio escribir; null = muestra el valor vigente
+  const typing = useRef(0)
+  useEffect(() => () => window.clearTimeout(typing.current), [])
+  const valid = (text: string) => text !== '' && Number(text) >= min && Number(text) <= typedMax
+
+  const set = (v: number) => {
+    window.clearTimeout(typing.current)
+    setDraft(null)
+    if (v !== value) onChange(v)
+  }
+  // Mientras se escribe, espera una pausa: así el trazado no salta con el «1» de un «14,5».
+  const type = (text: string) => {
+    setDraft(text)
+    window.clearTimeout(typing.current)
+    if (valid(text)) typing.current = window.setTimeout(() => onChange(Number(text)), 350)
+  }
+  const accept = () => {
+    if (draft !== null) set(draft === '' ? value : clamp(Number(draft), min, typedMax))
+  }
+  // Avanza al próximo múltiplo de `jump`; devuelve false si ya estaba en el tope.
+  const nudge = (dir: 1 | -1) => {
+    const from = draft !== null && valid(draft) ? Number(draft) : value
+    const next = round2((dir > 0 ? Math.floor(from / jump + 1e-6) + 1 : Math.ceil(from / jump - 1e-6) - 1) * jump)
+    const to = dir > 0 ? Math.max(from, Math.min(max, next)) : clamp(next, min, max)
+    set(to)
+    return to !== from
+  }
+
+  const filled = 100 * clamp((value - min) / (max - min), 0, 1)
   return (
-    <div className="mb-3">
-      <div className="flex justify-between items-center mb-1">
-        <label className="text-xs" style={{ color: U.textMuted }}>{label}</label>
-        <div className="text-right">
-          <span className="text-xs font-bold" style={{ color: c }}>{value}{unit ? ' ' + unit : ''}</span>
-          {note && <span className="text-xs ml-1.5 opacity-70" style={{ color: c }}>· {note}</span>}
-        </div>
+    <div className="mb-2.5">
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <span className="text-xs leading-tight" style={{ color: U.textMuted }}>
+          {label}{note && <span style={{ color: c }}> · {note}</span>}
+        </span>
+        <span className="flex items-center gap-1 shrink-0">
+          <input
+            type="number" inputMode="decimal" step="any" min={min} max={typedMax} aria-label={label}
+            value={draft ?? String(round2(value))}
+            onChange={ev => type(ev.target.value)}
+            onBlur={accept}
+            onKeyDown={ev => {
+              if (ev.key === 'Enter') accept()
+              if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') { ev.preventDefault(); nudge(ev.key === 'ArrowUp' ? 1 : -1) }
+            }}
+            onWheel={ev => ev.currentTarget.blur()} // al bajar por el panel, la rueda no cambia el número
+            className="w-12 text-xs font-semibold text-center rounded-md px-1 py-0.5 outline-none border [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            style={{ background: U.inputBg, borderColor: U.inputBorder, color: U.inputText }}
+          />
+          {unit && <span className="text-[11px] min-w-[30px]" style={{ color: U.textFaint }}>{unit}</span>}
+        </span>
       </div>
-      <input
-        type="range" min={min} max={max} step={step} value={value}
-        onChange={ev => onChange(Number(ev.target.value))}
-        className="w-full h-1.5 cursor-pointer rounded-full"
-        style={{ accentColor: c }}
-      />
+      <div className="flex items-center gap-1.5">
+        <StepButton sign="−" name={`Disminuir ${label}`} onStep={() => nudge(-1)} />
+        <input
+          type="range" min={min} max={max} step={step} value={value} aria-label={label}
+          onChange={ev => set(round2(Number(ev.target.value)))}
+          className="ctg-range flex-1 min-w-0"
+          style={{ '--c': c, background: `linear-gradient(to right, ${c} ${filled}%, ${U.toggleOff} ${filled}%)` } as React.CSSProperties}
+        />
+        <StepButton sign="+" name={`Aumentar ${label}`} onStep={() => nudge(1)} />
+      </div>
     </div>
   )
 }
@@ -1506,24 +1676,6 @@ function Toggle({ label, value, onChange }: { label: string; value: boolean; onC
           style={{ marginLeft: value ? 19 : 3 }}
         />
       </button>
-    </div>
-  )
-}
-
-// ── NumberInput ───────────────────────────────────────────
-function NumberInput({ label, value, min, max, step, onChange }: {
-  label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void
-}) {
-  const U = useUI()
-  return (
-    <div>
-      <label className="text-[11px] block mb-1" style={{ color: U.textFaint }}>{label}</label>
-      <input
-        type="number" min={min} max={max} step={step} value={value}
-        onChange={ev => onChange(Number(ev.target.value))}
-        className="w-full text-xs rounded-md px-2 py-1.5 outline-none border"
-        style={{ background: U.inputBg, borderColor: U.inputBorder, color: U.inputText }}
-      />
     </div>
   )
 }
@@ -1563,8 +1715,8 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
       </p>
 
       <SectionTitle>Trazado</SectionTitle>
-      <Slider label="Duración" value={p.duration} min={5} max={40} unit="min" onChange={v => set('duration', v)} />
-      <Slider label="FCF Basal" value={p.baseline} min={60} max={210} unit="lpm" color={U.fhrText} onChange={v => set('baseline', v)} />
+      <Slider label="Duración" value={p.duration} min={5} max={DURATION_MAX} unit="min" onChange={v => set('duration', v)} />
+      <Slider label="FCF Basal" value={p.baseline} min={60} max={210} jump={5} unit="lpm" color={U.fhrText} onChange={v => set('baseline', v)} />
       <SelectField label="Variabilidad" value={p.varBand} onChange={v => set('varBand', v)} options={[
         { value: 'ausente', label: 'Ausente' }, { value: 'minima', label: 'Mínima' },
         { value: 'normal', label: 'Normal' }, { value: 'marcada', label: 'Marcada' },
@@ -1575,12 +1727,13 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
       ]} />
 
       <SectionTitle color="#f59e0b">Contracciones</SectionTitle>
-      <Slider label="Frecuencia" value={p.contrFreq10} min={1} max={6} unit="en 10 min" color="#f59e0b"
+      <Slider label="Frecuencia" value={p.contrFreq10} min={1} max={6} unit="en 10 min" color={TOCO_COLOR}
         note={p.contrFreq10 >= 5 ? 'Taquisistolia' : undefined}
         onChange={v => set('contrFreq10', v)} />
       <SelectField label="Intensidad" value={p.contrIntensidad} onChange={v => set('contrIntensidad', v)} options={[
         { value: 'normal', label: 'Normal' }, { value: 'intensa', label: 'Intensa' },
       ]} />
+      <SelectField label="Forma" value={p.contrForma} options={CONTR_SHAPES} onChange={v => set('contrForma', v)} />
 
       <SectionTitle color="#a78bfa">Desaceleraciones</SectionTitle>
       <SelectField label="Tipo" value={p.decelType} onChange={v => set('decelType', v)} options={[
@@ -1631,11 +1784,45 @@ function SectionTitle({ children, color }: { children: React.ReactNode; color?: 
   )
 }
 
+// ── Tarjeta de un evento ──────────────────────────────────
+// Abierta muestra sus controles; cerrada, una línea con sus valores. En cada lista hay una sola abierta.
+interface CardProps {
+  open: boolean; selected: boolean; traceDuration: number
+  onSelect: () => void; onRemove: () => void; onDuplicate?: () => void
+}
+function EventCard({ id, title, summary, color, open, selected, onSelect, onRemove, onDuplicate, children }: Omit<CardProps, 'traceDuration'> & {
+  id: string; title: string; summary: string; color: string; children: React.ReactNode
+}) {
+  const U = useUI()
+  return (
+    <div data-card={id} onClick={onSelect}
+      className={`rounded-lg px-3 mb-2 border-2 transition-colors ${open ? 'pt-2.5 pb-1' : 'py-2 cursor-pointer'}`}
+      style={{ background: U.cardBg, borderColor: selected ? color : U.borderStrong }}>
+      <div className="flex items-center justify-between">
+        <button type="button" aria-expanded={open} className="text-xs font-semibold flex-1 text-left" style={{ color }}>{title}</button>
+        <div className="flex items-center gap-2">
+          {onDuplicate && (
+            <button
+              onClick={ev => { ev.stopPropagation(); onDuplicate() }}
+              title="Duplicar"
+              className="hover:opacity-60 text-xs leading-none transition-colors"
+              style={{ color: U.textFaint }}
+            >⧉</button>
+          )}
+          <button onClick={ev => { ev.stopPropagation(); onRemove() }} title="Quitar" className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
+        </div>
+      </div>
+      {open
+        ? <div className="mt-2">{children}</div>
+        : <p className="text-[11px] mt-0.5" style={{ color: U.textMuted }}>{summary}</p>}
+    </div>
+  )
+}
+
 // ── DecelCard ─────────────────────────────────────────────
-function DecelCard({ decel, index, decels, contractions, segments, engine, onChange, onRemove, onDuplicate, selected, onSelect }: {
+function DecelCard({ decel, index, decels, contractions, segments, engine, onChange, ...card }: CardProps & {
   decel: Decel; index: number; decels: Decel[]; contractions: Contraction[]; segments: Segment[]; engine: number
-  onChange: (d: Decel) => void; onRemove: () => void; onDuplicate: () => void
-  selected: boolean; onSelect: () => void
+  onChange: (d: Decel) => void
 }) {
   const U = useUI()
   const changeType = (newType: Decel['type']) => {
@@ -1646,20 +1833,8 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, onCha
     onChange({ ...decel, onset: undefined, recovery: undefined, innerVar: undefined, type: newType, ...defaults })
   }
   return (
-    <div data-card={`decel-${index}`} onClick={onSelect} className="rounded-lg p-3 mb-2 border-2 transition-colors"
-      style={{ background: U.cardBg, borderColor: selected ? '#a855f7' : U.borderStrong }}>
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-xs font-semibold" style={{ color: U.accent }}>Desacel. #{index + 1}</span>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={ev => { ev.stopPropagation(); onDuplicate() }}
-            title="Duplicar desaceleración"
-            className="hover:text-cyan-500 text-xs leading-none transition-colors"
-            style={{ color: U.textFaint }}
-          >⧉</button>
-          <button onClick={ev => { ev.stopPropagation(); onRemove() }} className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
-        </div>
-      </div>
+    <EventCard {...card} id={`decel-${index}`} title={`Desacel. #${index + 1}`} color={U.accent}
+      summary={`${DECEL_SHORT_NAME[decel.type]} · min ${round2(decel.time)} · ${round2(decel.depth)} lpm · ${round2(decel.duration)} s`}>
       <div className="mb-2">
         <label className="text-[11px] block mb-1" style={{ color: U.textFaint }}>Tipo</label>
         <select
@@ -1678,11 +1853,9 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, onCha
           <option value="prolonged">Prolongada (4 min)</option>
         </select>
       </div>
-      <div className="grid grid-cols-3 gap-2">
-        <NumberInput label="Inicio (min)"    value={decel.time}     min={0.5} max={60}  step={0.5} onChange={v => onChange({ ...decel, time: v })} />
-        <NumberInput label="Profund. (lpm)"  value={decel.depth}    min={10}  max={150} step={5}   onChange={v => onChange({ ...decel, depth: v })} />
-        <NumberInput label="Duración (seg)"  value={decel.duration} min={15}  max={300} step={5}   onChange={v => onChange({ ...decel, duration: v })} />
-      </div>
+      <Slider label="Inicio"      value={decel.time}     min={0}  max={card.traceDuration} step={0.1} unit="min" onChange={v => onChange({ ...decel, time: v })} />
+      <Slider label="Profundidad" value={decel.depth}    min={5}  max={150} jump={5} unit="lpm" onChange={v => onChange({ ...decel, depth: v })} />
+      <Slider label="Duración"    value={decel.duration} min={10} max={300} typedMax={600} jump={5} unit="s" onChange={v => onChange({ ...decel, duration: v })} />
       {(decel.type === 'early' || decel.type === 'late') && (
         <p className="text-[11px] mt-1 mb-2" style={{ color: U.textFaint }}>
           Caída y recuperación: <b style={{ color: U.text }}>{Math.round(decel.duration / 2)} s</b> cada una
@@ -1706,13 +1879,13 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, onCha
         return (
           <div className="mt-2">
             <Slider
-              label="Tiempo de caída (onset→nadir)" value={decel.onset ?? defOnset}
+              label="Caída (onset→nadir)" value={decel.onset ?? defOnset}
               min={2} max={29} step={1} unit="s" color={U.accent}
               note="abrupta: <30s"
               onChange={v => onChange({ ...decel, onset: v })}
             />
             <Slider
-              label="Tiempo de recuperación (nadir→basal)" value={decel.recovery ?? defRecov}
+              label="Recuperación (nadir→basal)" value={decel.recovery ?? defRecov}
               min={3} max={45} step={1} unit="s" color={U.accent}
               note={(decel.recovery ?? defRecov) > 30 ? 'sin límite (>30s ok)' : undefined}
               onChange={v => onChange({ ...decel, recovery: v })}
@@ -1735,59 +1908,37 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, onCha
           </div>
         )
       })()}
-    </div>
+    </EventCard>
   )
 }
 
 // ── AccelCard ─────────────────────────────────────────────
-function AccelCard({ accel, index, onChange, onRemove, selected, onSelect }: {
-  accel: Accel; index: number; onChange: (a: Accel) => void; onRemove: () => void
-  selected: boolean; onSelect: () => void
+function AccelCard({ accel, index, onChange, ...card }: CardProps & {
+  accel: Accel; index: number; onChange: (a: Accel) => void
 }) {
-  const U = useUI()
   return (
-    <div data-card={`accel-${index}`} onClick={onSelect} className="rounded-lg p-3 mb-2 border-2 transition-colors"
-      style={{ background: U.cardBg, borderColor: selected ? '#10b981' : U.borderStrong }}>
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-xs font-semibold text-emerald-500">Acel. #{index + 1}</span>
-        <button onClick={ev => { ev.stopPropagation(); onRemove() }} className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
-      </div>
-      <div className="grid grid-cols-3 gap-2">
-        <NumberInput label="Inicio (min)"    value={accel.time}      min={0.5} max={60}  step={0.5} onChange={v => onChange({ ...accel, time: v })} />
-        <NumberInput label="Amplitud (lpm)"  value={accel.amplitude} min={10}  max={45}  step={5}   onChange={v => onChange({ ...accel, amplitude: v })} />
-        <NumberInput label="Duración (seg)"  value={accel.duration}  min={15}  max={120} step={5}   onChange={v => onChange({ ...accel, duration: v })} />
-      </div>
-    </div>
+    <EventCard {...card} id={`accel-${index}`} title={`Acel. #${index + 1}`} color={ACCEL_COLOR}
+      summary={`min ${round2(accel.time)} · ${round2(accel.amplitude)} lpm · ${round2(accel.duration)} s`}>
+      <Slider label="Inicio"   value={accel.time}      min={0}  max={card.traceDuration} step={0.1} unit="min" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, time: v })} />
+      <Slider label="Amplitud" value={accel.amplitude} min={5}  max={45}  typedMax={80}  jump={5} unit="lpm" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, amplitude: v })} />
+      <Slider label="Duración" value={accel.duration}  min={10} max={120} typedMax={600} jump={5} unit="s" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, duration: v })} />
+    </EventCard>
   )
 }
 
 // ── ContractionCard ───────────────────────────────────────
-function ContractionCard({ c, index, onChange, onRemove, onDuplicate, selected, onSelect }: {
-  c: Contraction; index: number; onChange: (c: Contraction) => void; onRemove: () => void; onDuplicate: () => void
-  selected: boolean; onSelect: () => void
+function ContractionCard({ c, index, onChange, ...card }: CardProps & {
+  c: Contraction; index: number; onChange: (c: Contraction) => void
 }) {
-  const U = useUI()
+  const shape = c.shape ?? 'bell'
   return (
-    <div data-card={`contr-${index}`} onClick={onSelect} className="rounded-lg p-3 mb-2 border-2 transition-colors"
-      style={{ background: U.cardBg, borderColor: selected ? '#f59e0b' : U.borderStrong }}>
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-xs font-semibold text-amber-500">Contracción #{index + 1}</span>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={ev => { ev.stopPropagation(); onDuplicate() }}
-            title="Duplicar contracción"
-            className="hover:text-amber-500 text-xs leading-none transition-colors"
-            style={{ color: U.textFaint }}
-          >⧉</button>
-          <button onClick={ev => { ev.stopPropagation(); onRemove() }} className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
-        </div>
-      </div>
-      <div className="grid grid-cols-3 gap-2">
-        <NumberInput label="Inicio (min)"    value={c.time}      min={0.5} max={60}  step={0.5} onChange={v => onChange({ ...c, time: v })} />
-        <NumberInput label="Duración (min)"  value={c.duration}  min={0.3} max={2.5} step={0.1} onChange={v => onChange({ ...c, duration: v })} />
-        <NumberInput label="Amplitud (UA)"   value={c.amplitude} min={20}  max={100} step={5}   onChange={v => onChange({ ...c, amplitude: v })} />
-      </div>
-    </div>
+    <EventCard {...card} id={`contr-${index}`} title={`Contracción #${index + 1}`} color={TOCO_COLOR}
+      summary={`min ${round2(c.time)} · ${round2(c.duration)} min · ${round2(c.amplitude)} mmHg · ${CONTR_SHAPES.find(o => o.value === shape)!.label.split(' (')[0]}`}>
+      <SelectField label="Forma" value={shape} options={CONTR_SHAPES} onChange={v => onChange({ ...c, shape: v })} />
+      <Slider label="Acmé"       value={c.time}      min={0}   max={card.traceDuration} step={0.1} unit="min" color={TOCO_COLOR} onChange={v => onChange({ ...c, time: v })} />
+      <Slider label="Duración"   value={c.duration}  min={0.2} max={2.5} typedMax={10} step={0.05} jump={0.1} unit="min" color={TOCO_COLOR} onChange={v => onChange({ ...c, duration: v })} />
+      <Slider label="Intensidad" value={c.amplitude} min={10}  max={100} jump={5} unit="mmHg" color={TOCO_COLOR} onChange={v => onChange({ ...c, amplitude: v })} />
+    </EventCard>
   )
 }
 
@@ -1966,6 +2117,16 @@ export default function App() {
   const [hover, setHover] = useState<{ x: number; y: number; text: string; onElement: boolean } | null>(null)
   const canvasScrollRef = useRef<HTMLDivElement>(null)
 
+  // Tarjeta abierta en cada lista (las demás se ven resumidas en una línea).
+  const [openCards, setOpenCards] = useState(FIRST_CARDS)
+  const isOpen = (kind: ElementKind, index: number) => index === Math.min(openCards[kind], elementList(kind).length - 1)
+  const openCard = (kind: ElementKind, index: number) => {
+    setOpenCards(o => ({ ...o, [kind]: index }))
+    // Al abrirse crece: el panel baja lo justo para que se vea completa.
+    requestAnimationFrame(() => document.querySelector(`[data-card="${kind}-${index}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+  }
+  const cardRemoved = (kind: ElementKind, index: number) => { if (index < openCards[kind]) setOpenCards(o => ({ ...o, [kind]: o[kind] - 1 })) }
+
   const elementList = (kind: ElementKind): (Decel | Accel | Contraction)[] =>
     kind === 'decel' ? decels : kind === 'accel' ? accels : contractions
   const selectedEl = selection ? elementList(selection.kind)[selection.index] : undefined
@@ -1973,37 +2134,30 @@ export default function App() {
     !!selectedEl && selection!.kind === kind && selection!.index === index
 
   // Franja en el trazado solo cuando se eligió desde la tarjeta del panel.
-  const HIGHLIGHT_COLOR: Record<ElementKind, string> = {
-    decel: 'rgba(168,85,247,0.13)', accel: 'rgba(16,185,129,0.13)', contr: 'rgba(245,158,11,0.16)',
-  }
-  const highlight: Highlight | null = selectedEl && selection!.source === 'card'
-    ? (() => {
-        const [t0, t1] = elementSpan(selection!.kind, selectedEl)
-        return { t0, t1, zone: selection!.kind === 'contr' ? 'toco' : 'fhr', color: HIGHLIGHT_COLOR[selection!.kind] }
-      })()
-    : null
+  const highlight = useMemo<Highlight | null>(() => {
+    if (!selection || !selectedEl || selection.source !== 'card') return null
+    const [t0, t1] = elementSpan(selection.kind, selectedEl)
+    return { t0, t1, zone: selection.kind === 'contr' ? 'toco' : 'fhr', color: HIGHLIGHT_COLOR[selection.kind] }
+  }, [selection, selectedEl])
 
   const selectElement = (kind: ElementKind, index: number, source: Selection['source']) => {
     setSelection({ kind, index, source })
+    if (source === 'trace' || !isOpen(kind, index)) openCard(kind, index) // si ya se está usando, el panel no se mueve
     setSidebarTab(kind === 'decel' ? 'decels' : kind === 'accel' ? 'accels' : 'contracciones')
   }
 
-  // Al elegir en el trazado: el panel baja hasta la tarjeta.
-  // Al elegir en la tarjeta: el trazado se desplaza hasta el elemento si no está a la vista.
+  // Al elegir en la tarjeta, o al mover desde ella el elemento, el trazado se desplaza hasta él si no está a la vista.
+  const lastSelection = useRef(selection)
   useEffect(() => {
-    if (!selection || !selectedEl) return
-    if (selection.source === 'trace') {
-      requestAnimationFrame(() => document.querySelector(`[data-card="${selection.kind}-${selection.index}"]`)
-        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
-    } else {
-      const box = canvasScrollRef.current
-      if (!box) return
-      const [t0, t1] = elementSpan(selection.kind, selectedEl)
-      const x0 = AXIS_W + t0 * PX_PER_MIN, x1 = AXIS_W + t1 * PX_PER_MIN
-      if (x0 < box.scrollLeft || x1 > box.scrollLeft + box.clientWidth)
-        box.scrollTo({ left: Math.max(0, x0 - box.clientWidth / 3), behavior: 'smooth' })
-    }
-  }, [selection])
+    const moving = lastSelection.current === selection
+    lastSelection.current = selection
+    const box = canvasScrollRef.current
+    if (!selection || !selectedEl || !box || selection.source !== 'card') return
+    const [t0, t1] = elementSpan(selection.kind, selectedEl)
+    const x0 = AXIS_W + t0 * PX_PER_MIN, x1 = AXIS_W + t1 * PX_PER_MIN
+    if (x0 < box.scrollLeft || x1 > box.scrollLeft + box.clientWidth)
+      box.scrollTo({ left: Math.max(0, x0 - box.clientWidth / 3), behavior: moving ? 'auto' : 'smooth' })
+  }, [selection, selectedEl?.time])
 
   const activeSeg = segments.find(s => s.id === activeSegId) ?? segments[0]
   const activeTocoSeg = tocoSegments.find(s => s.id === activeTocoSegId) ?? tocoSegments[0]
@@ -2022,7 +2176,7 @@ export default function App() {
   const showProposal = (params: AssistedParams, v: number) => {
     const proposal = generateAssistedProposal(params, v)
     setGenerated({ params, proposal })
-    setSelection(null)
+    setSelection(null); setOpenCards(FIRST_CARDS)
     setDuration(params.duration)
     setSegments(proposal.segments); setActiveSegId(0)
     setTocoSegments(proposal.tocoSegments); setActiveTocoSegId(0)
@@ -2188,7 +2342,7 @@ export default function App() {
       setEngine(c.engine); setFromOldEngine(c.engine !== ENGINE)
       setSeedBase(c.seed); setVersion(1); setGenerated(null)
       setCaseName(c.name ?? file.name.replace(/\.json$/i, ''))
-      setSelection(null)
+      setSelection(null); setOpenCards(FIRST_CARDS)
       setShowWelcome(false)
       setSidebarTab('trazado')
     })
@@ -2216,6 +2370,7 @@ export default function App() {
 
   return (
     <UICtx.Provider value={U}>
+    <style>{RANGE_CSS}</style>
     {showSplash && <SplashScreen visible={splashVisible} />}
     {showWelcome && (
       <WelcomeScreen
@@ -2293,7 +2448,7 @@ export default function App() {
         {sidebarTab === 'trazado' && (
           <div className="flex-1 px-3.5 py-3">
             <SectionTitle>Duración del trazado</SectionTitle>
-            <Slider label="Duración" value={duration} min={5} max={40} unit="min" onChange={setDuration} />
+            <Slider label="Duración" value={duration} min={5} max={DURATION_MAX} unit="min" onChange={setDuration} />
             <Toggle label="Papel real (impresión)" value={paper} onChange={setPaper} />
 
             <SectionTitle>Versión del trazado</SectionTitle>
@@ -2310,7 +2465,7 @@ export default function App() {
                 <p className="text-[11px] mt-0.5" style={{ color: U.textFaint }}>
                   {untouched
                     ? 'Mismo caso, otro dibujo: cambian las ondas y también cada contracción, aceleración y desaceleración.'
-                    : 'Cambian solo las ondas de la línea. Tus contracciones, aceleraciones y desaceleraciones quedan como están.'}
+                    : 'Cambian las ondas y los detalles de cada forma. Tus contracciones, aceleraciones y desaceleraciones conservan su posición, altura y duración.'}
                 </p>
                 {fromOldEngine && (
                   <button onClick={() => setEngine(1)} className="text-[11px] mt-1.5 underline" style={{ color: U.accentActive }}>
@@ -2377,12 +2532,12 @@ export default function App() {
                 </p>
                 <Slider
                   label="FCF Basal" value={activeSeg.baseline}
-                  min={60} max={210} step={1} unit="lpm" color={U.fhrText}
+                  min={60} max={210} jump={5} unit="lpm" color={U.fhrText}
                   onChange={v => updateSeg('baseline', v)}
                 />
                 <Slider
                   label="Variabilidad (amplitud)" value={activeSeg.varAmp}
-                  min={0} max={90} step={0.5} unit="lpm"
+                  min={0} max={90} step={0.5} jump={1} unit="lpm"
                   color={varColor(activeSeg.varAmp)}
                   note={varLabel(activeSeg.varAmp)}
                   onChange={v => updateSeg('varAmp', v)}
@@ -2414,19 +2569,22 @@ export default function App() {
             )}
             {accels.map((a, i) => (
               <AccelCard
-                key={i} accel={a} index={i}
+                key={i} accel={a} index={i} traceDuration={duration}
                 onChange={v => setAccels(prev => prev.map((x, j) => j === i ? v : x))}
-                onRemove={() => { setSelection(null); setAccels(prev => prev.filter((_, j) => j !== i)) }}
-                selected={isSelected('accel', i)} onSelect={() => selectElement('accel', i, 'card')}
+                onRemove={() => { setSelection(null); cardRemoved('accel', i); setAccels(prev => prev.filter((_, j) => j !== i)) }}
+                open={isOpen('accel', i)} selected={isSelected('accel', i)} onSelect={() => selectElement('accel', i, 'card')}
               />
             ))}
             <button
-              onClick={() => setAccels(a => {
-                // Primera en el min 5; cada siguiente, 5 min después de la anterior.
-                const nextTime = a.length === 0 ? 5 : a[a.length - 1].time + 5
-                const time = parseFloat(Math.min(nextTime, duration - 0.5).toFixed(1))
-                return [...a, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: ACCEL_DEFAULT_DURATION }]
-              })}
+              onClick={() => {
+                openCard('accel', accels.length)
+                setAccels(a => {
+                  // Primera en el min 5; cada siguiente, 5 min después de la anterior.
+                  const nextTime = a.length === 0 ? 5 : a[a.length - 1].time + 5
+                  const time = parseFloat(Math.min(nextTime, duration - 0.5).toFixed(1))
+                  return [...a, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: ACCEL_DEFAULT_DURATION }]
+                })
+              }}
               className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-emerald-500 hover:text-emerald-500 transition-colors mt-1"
               style={{ borderColor: U.dashed, color: U.textMuted }}
             >+ Agregar aceleración</button>
@@ -2438,12 +2596,12 @@ export default function App() {
           <div className="flex-1 px-3.5 py-3">
             {decels.map((d, i) => (
               <DecelCard
-                key={i} decel={d} index={i} decels={decels} contractions={contractions} segments={segments} engine={engine}
+                key={i} decel={d} index={i} decels={decels} contractions={contractions} segments={segments} engine={engine} traceDuration={duration}
                 onChange={v => setDecels(prev => prev.map((x, j) => j === i ? v : x))}
-                onRemove={() => { setSelection(null); setDecels(prev => prev.filter((_, j) => j !== i)) }}
-                selected={isSelected('decel', i)} onSelect={() => selectElement('decel', i, 'card')}
+                onRemove={() => { setSelection(null); cardRemoved('decel', i); setDecels(prev => prev.filter((_, j) => j !== i)) }}
+                open={isOpen('decel', i)} selected={isSelected('decel', i)} onSelect={() => selectElement('decel', i, 'card')}
                 onDuplicate={() => {
-                  setSelection(null)
+                  setSelection(null); openCard('decel', i + 1)
                   setDecels(prev => {
                     const dupTime = parseFloat(Math.min(d.time + d.duration / 60 + 2, duration - 0.5).toFixed(1))
                     const dup: Decel = { ...d, time: dupTime }
@@ -2453,17 +2611,20 @@ export default function App() {
               />
             ))}
             <button
-              onClick={() => setDecels(d => {
-                let nextTime: number
-                if (d.length === 0) {
-                  nextTime = 1
-                } else {
-                  const last = d[d.length - 1]
-                  nextTime = last.time + last.duration / 60 + 2
-                }
-                nextTime = Math.min(parseFloat(nextTime.toFixed(1)), duration - 0.5)
-                return [...d, { ...blankDecel('variable', nextTime), onset: 8, recovery: defaultRecovery('variable', engine) }]
-              })}
+              onClick={() => {
+                openCard('decel', decels.length)
+                setDecels(d => {
+                  let nextTime: number
+                  if (d.length === 0) {
+                    nextTime = 1
+                  } else {
+                    const last = d[d.length - 1]
+                    nextTime = last.time + last.duration / 60 + 2
+                  }
+                  nextTime = Math.min(parseFloat(nextTime.toFixed(1)), duration - 0.5)
+                  return [...d, { ...blankDecel('variable', nextTime), onset: 8, recovery: defaultRecovery('variable', engine) }]
+                })
+              }}
               className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-cyan-500 hover:text-cyan-500 transition-colors mt-1"
               style={{ borderColor: U.dashed, color: U.textMuted }}
             >+ Agregar desaceleración</button>
@@ -2512,19 +2673,19 @@ export default function App() {
                 </p>
                 <Slider
                   label="Tono uterino (basal)" value={activeTocoSeg.tone}
-                  min={0} max={30} step={1} unit="mmHg" color="#f59e0b"
+                  min={0} max={30} step={1} unit="mmHg" color={TOCO_COLOR}
                   note={activeTocoSeg.tone < 8 ? 'Hipotónico' : activeTocoSeg.tone > 15 ? 'Hipertónico' : 'Normal'}
                   onChange={v => updateTocoSeg('tone', v)}
                 />
                 <Slider
                   label="Ruido de línea" value={activeTocoSeg.noise}
-                  min={0} max={100} step={5} unit="%" color="#f59e0b"
+                  min={0} max={100} step={5} unit="%" color={TOCO_COLOR}
                   note={activeTocoSeg.noise === 0 ? 'Lisa' : activeTocoSeg.noise <= 40 ? 'Sutil' : activeTocoSeg.noise <= 70 ? 'Visible' : 'Marcado'}
                   onChange={v => updateTocoSeg('noise', v)}
                 />
                 <Slider
                   label="Artefacto (pérdida de señal)" value={activeTocoSeg.artifact}
-                  min={0} max={100} step={5} unit="%" color="#f59e0b"
+                  min={0} max={100} step={5} unit="%" color={TOCO_COLOR}
                   note={activeTocoSeg.artifact === 0 ? 'Limpio' : activeTocoSeg.artifact <= 40 ? 'Leve' : activeTocoSeg.artifact <= 70 ? 'Moderado' : activeTocoSeg.artifact < 100 ? 'Marcado' : 'Casi ilegible'}
                   onChange={v => updateTocoSeg('artifact', v)}
                 />
@@ -2534,12 +2695,12 @@ export default function App() {
             <SectionTitle color="#f59e0b">Contracciones ({contractions.length})</SectionTitle>
             {contractions.map((c, i) => (
               <ContractionCard
-                key={i} c={c} index={i}
+                key={i} c={c} index={i} traceDuration={duration}
                 onChange={v => setContractions(prev => prev.map((x, j) => j === i ? v : x))}
-                onRemove={() => { setSelection(null); setContractions(prev => prev.filter((_, j) => j !== i)) }}
-                selected={isSelected('contr', i)} onSelect={() => selectElement('contr', i, 'card')}
+                onRemove={() => { setSelection(null); cardRemoved('contr', i); setContractions(prev => prev.filter((_, j) => j !== i)) }}
+                open={isOpen('contr', i)} selected={isSelected('contr', i)} onSelect={() => selectElement('contr', i, 'card')}
                 onDuplicate={() => {
-                  setSelection(null)
+                  setSelection(null); openCard('contr', i + 1)
                   setContractions(prev => {
                     const dup: Contraction = { ...c, time: Math.min(c.time + 2, duration - 0.5) }
                     return [...prev.slice(0, i + 1), dup, ...prev.slice(i + 1)]
@@ -2548,10 +2709,13 @@ export default function App() {
               />
             ))}
             <button
-              onClick={() => setContractions(c => {
-                const nextTime = c.length === 0 ? CONTR_FIRST_TIME : c[c.length - 1].time + 2
-                return [...c, { time: Math.min(nextTime, duration - 0.5), duration: CONTR_DEFAULT_DURATION, amplitude: CONTR_DEFAULT_AMPLITUDE }]
-              })}
+              onClick={() => {
+                openCard('contr', contractions.length)
+                setContractions(c => {
+                  const nextTime = c.length === 0 ? CONTR_FIRST_TIME : c[c.length - 1].time + 2
+                  return [...c, { time: Math.min(nextTime, duration - 0.5), duration: CONTR_DEFAULT_DURATION, amplitude: CONTR_DEFAULT_AMPLITUDE, shape: CONTR_DEFAULT_SHAPE }]
+                })
+              }}
               className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-amber-500 hover:text-amber-500 transition-colors mt-1"
               style={{ borderColor: U.dashed, color: U.textMuted }}
             >+ Agregar contracción</button>
