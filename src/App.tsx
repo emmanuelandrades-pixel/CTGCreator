@@ -136,7 +136,9 @@ interface Highlight { t0: number; t1: number; zone: 'fhr' | 'toco'; color: strin
 // ── Cycling ───────────────────────────────────────────────
 // Alternancia de reposo (variabilidad baja) y actividad (la del tramo), en minutos.
 interface Cycling { start: number; rest: number; active: number; restVar: number } // restVar en lpm
-const CYCLING_DEFAULT: Cycling = { start: 10, rest: 20, active: 20, restVar: 4 }
+// Medidos a término: reposo de 20 a 25 min y actividad de 40 a 60 (Timor-Tritsch 1978, Junge 1981);
+// en trabajo de parto, reposo de 25 ± 11 min (Spencer 1986).
+const CYCLING_DEFAULT: Cycling = { start: 10, rest: 25, active: 40, restVar: 4 }
 const CYCLING_CHANGE = 1.5 // min que tarda en pasar de un estado al otro
 
 // 0 = actividad, 1 = reposo.
