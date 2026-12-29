@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
 
 // ── Tema de interfaz (claro «gris suave» / oscuro) ────────
 // Independiente del estilo del trazado (papel/pantalla). Mantiene la paleta
@@ -1712,7 +1712,7 @@ function addPhysChunk(pngBytes: Uint8Array, dpi: number): Uint8Array {
 }
 
 // ── Slider ────────────────────────────────────────────────
-const TOCO_COLOR = '#d97706', ACCEL_COLOR = '#059669'
+const TOCO_COLOR = '#d97706', ACCEL_COLOR = '#059669', MARK_COLOR = '#ef4444'
 // Barra igual en todos los navegadores (la propia del navegador pone un fondo casi negro con los colores claros).
 const RANGE_CSS = `
   .ctg-range { -webkit-appearance: none; appearance: none; height: 5px; border-radius: 99px; cursor: pointer; }
@@ -1856,13 +1856,191 @@ function SelectField<T extends string>({ label, value, options, onChange, note }
   )
 }
 
+// ── Miniaturas ────────────────────────────────────────────
+// Las dibuja el mismo motor del trazado, así que muestran lo que de verdad saldrá.
+type Picture =
+  | { kind: 'none' }
+  | { kind: 'type'; type: Decel['type'] }                     // con su contracción, para ver el desfase
+  | { kind: 'decel'; type: Decel['type']; shape: DecelShape }
+  | { kind: 'accel'; shape: AccelShape }
+  | { kind: 'contr'; shape: ContractionShape }
+interface Drawing { fhr?: string; toco?: string; guide?: string; mark?: string; text?: { x: number; y: number; s: string } }
+const PIC_W = 100, PIC_H = 44, PIC_SEED = 77
+
+function computeDrawing(pic: Picture): Drawing {
+  // De `seconds` de trazado a un dibujo de PIC_W × PIC_H; `lo`–`hi` (lpm o mmHg) ocupa de `bottom` a `top`.
+  const line = (seconds: number, lo: number, hi: number, top: number, bottom: number, at: (x: number) => number) =>
+    Array.from({ length: 161 }, (_, i) => {
+      const y = bottom - (clamp(at(i / 160 * seconds), lo, hi) - lo) / (hi - lo) * (bottom - top)
+      return `${i ? 'L' : 'M'}${(i / 160 * PIC_W).toFixed(1)} ${y.toFixed(1)}`
+    }).join('')
+  const config = (seconds: number, events: Partial<CTGConfig>): CTGConfig => ({
+    duration: seconds / 60, decels: [], accels: [], contractions: [], activeSegTime: -1, activeTocoSegTime: -1, paper: true,
+    segments: [{ id: 0, time: 0, baseline: 140, varAmp: 3, stv: 0.35, artifact: 0 }],
+    tocoSegments: [{ id: 0, time: 0, tone: 8, noise: 0, artifact: 0 }], engine: ENGINE, seed: PIC_SEED, ...events,
+  })
+  const fhr = (c: CTGConfig) => { const f = fhrSampler(c); return (x: number) => f(x / 60, x) ?? 140 }
+  const toco = (c: CTGConfig) => { const f = tocoSampler(c); return (x: number) => f(x / 60, x).v }
+
+  if (pic.kind === 'none') return { fhr: line(180, 45, 160, 4, 28, fhr(config(180, {}))) }
+
+  if (pic.kind === 'contr') {
+    // «Natural»: tres seguidas, para que se vea que cada una sale distinta.
+    const natural = pic.shape === 'natural', long = pic.shape === 'pushing' || pic.shape === 'plateau'
+    const c = config(natural ? 500 : 190, { contractions: (natural ? [1.4, 4.2, 6.9] : [1.4]).map((time, i) =>
+      ({ time, duration: long ? 0.8 : 0.6, amplitude: natural ? [75, 62, 80][i] : 78, shape: pic.shape })) })
+    return { toco: line(c.duration * 60, 0, 95, 4, PIC_H - 3, toco(c)) }
+  }
+
+  if (pic.kind === 'accel') {
+    const shapes: AccelShape[] = pic.shape === 'natural' ? ['round', 'double', 'point'] : [pic.shape]
+    const c = config(shapes.length * 85, { accels: shapes.map((shape, i) => ({ time: (18 + 85 * i) / 60, amplitude: 30, duration: 50, shape })) })
+    return { fhr: line(c.duration * 60, 130, 175, 4, PIC_H - 4, fhr(c)) }
+  }
+
+  if (pic.kind === 'decel') {
+    const { type } = pic, long = type === 'prolonged', gradual = type === 'late' || type === 'early'
+    const sizeOf = (shape: DecelShape) => long ? 240 : gradual || isComplicated(type) ? 90 : shape === 'slow' ? 70 : shape === 'double' ? 60 : 45
+    const shapes = pic.shape === 'natural' ? decelShapes(type).filter(o => o.share).map(o => o.value) : [pic.shape]
+    const slot = long ? 330 : gradual || isComplicated(type) ? 150 : 115, before = long ? 40 : gradual ? 30 : 22
+    const c = config(shapes.length * slot, { decels: shapes.map((shape, i) =>
+      ({ ...blankDecel(type, (before + slot * i) / 60), depth: 50, duration: sizeOf(shape), shape })) })
+    return { fhr: line(c.duration * 60, 84, 168, 4, PIC_H - 4, fhr(c)) }
+  }
+
+  // Tipo: la FCF arriba y la contracción abajo, con los valores con que se crea.
+  const { type } = pic, seconds = type === 'prolonged' ? 360 : 180, acme = type === 'prolonged' ? 70 : 60
+  const contractions: Contraction[] = [{ time: acme / 60, duration: 0.5, amplitude: 75, shape: 'bell' }]
+  const blank = blankDecel(type, (acme - 12) / 60)
+  const d: Decel = { ...blank, ...computeDecelTypeDefaults(type, blank, 0, [], contractions, config(seconds, {}).segments), shape: decelShapes(type)[1].value }
+  const c = config(seconds, { decels: [d], contractions })
+  const px = (sec: number) => +(sec / seconds * PIC_W).toFixed(1), py = (v: number) => +(29 - (v - 50) / 115 * 26).toFixed(1)
+  const from = px(d.time * 60), to = px(d.time * 60 + d.duration), tick = (x: number, y: number) => `M${x} ${y - 1.5}V${y + 1.5}`
+  const drawing: Drawing = {
+    fhr: line(seconds, 50, 165, 3, 29, fhr(c)), toco: line(seconds, 0, 100, 32, PIC_H - 1, toco(c)),
+    guide: type === 'late' || type === 'early' ? `M${px(acme)} 2V${PIC_H - 1}` : undefined,
+  }
+  // La marca señala el criterio de la «regla de los 60» que se cumple.
+  if (type === 'variableComplicatedDuration') { drawing.mark = `M${from} 24H${to}${tick(from, 24)}${tick(to, 24)}`; drawing.text = { x: to + 2, y: 26.5, s: `${d.duration} s` } }
+  if (type === 'variableComplicatedDepth') { drawing.mark = `M0 ${py(60)}H${PIC_W}`; drawing.text = { x: 2, y: py(60) - 2, s: '60 lpm' } }
+  if (type === 'variableComplicatedAmplitude') {
+    const x = to + 5, half = (y: number) => `M${x - 1.5} ${y}h3`
+    drawing.mark = `M${x} ${py(140)}V${py(140 - d.depth)}${half(py(140))}${half(py(140 - d.depth))}`; drawing.text = { x: x + 3, y: py(100) + 2, s: `${d.depth} lpm` }
+  }
+  return drawing
+}
+const drawings = new Map<string, Drawing>()
+const drawingOf = (pic: Picture) => {
+  const key = JSON.stringify(pic)
+  if (!drawings.has(key)) drawings.set(key, computeDrawing(pic))
+  return drawings.get(key)!
+}
+
+function Thumb({ picture }: { picture: Picture }) {
+  const U = useUI(), d = drawingOf(picture)
+  const stroke = { fill: 'none', strokeWidth: 1.5, strokeLinejoin: 'round' as const, vectorEffect: 'non-scaling-stroke' as const }
+  return (
+    <svg viewBox={`0 0 ${PIC_W} ${PIC_H}`} className="block w-full" aria-hidden="true">
+      {d.guide && <path d={d.guide} {...stroke} strokeWidth={1} stroke={U.textFaint} strokeDasharray="2 2" />}
+      {d.mark && <path d={d.mark} {...stroke} strokeWidth={1} stroke={MARK_COLOR} />}
+      {d.text && <text x={d.text.x} y={d.text.y} fontSize={7} fontWeight={600} fill={MARK_COLOR}>{d.text.s}</text>}
+      {d.toco && <path d={d.toco} {...stroke} stroke={TOCO_COLOR} />}
+      {d.fhr && <path d={d.fhr} {...stroke} stroke={picture.kind === 'accel' ? ACCEL_COLOR : U.fhrText} />}
+    </svg>
+  )
+}
+
+// ── Menú con miniaturas ───────────────────────────────────
+// Se abre dentro del panel, bajo el botón. Flechas para recorrerlo, Escape para cerrar.
+interface PictureOption<T> { value: T; label: string; hint?: string }
+function PictureField<T extends string>({ label, value, options, picture, shown, onChange, note }: {
+  label: string; value: T; options: PictureOption<T>[]; picture: (v: T) => Picture
+  shown?: T // lo que muestra el botón cerrado, si no es la miniatura de `value`
+  onChange: (v: T) => void; note?: string
+}) {
+  const U = useUI()
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null), button = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null)
+  const listId = useId(), current = options.find(o => o.value === value)!
+  const close = () => { setOpen(false); button.current?.focus({ preventScroll: true }) }
+
+  useEffect(() => {
+    if (!open) return
+    list.current?.scrollIntoView({ block: 'nearest' })
+    list.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus({ preventScroll: true })
+    // Con `click` y no al apretar, para que nada se mueva bajo el puntero a mitad de un gesto.
+    const outside = (ev: MouseEvent) => { if (!root.current?.contains(ev.target as Node)) setOpen(false) }
+    document.addEventListener('click', outside)
+    return () => document.removeEventListener('click', outside)
+  }, [open])
+
+  const onKeyDown = (ev: React.KeyboardEvent) => {
+    if (!open) return
+    if (ev.key === 'Escape') { ev.preventDefault(); close(); return }
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 2, ArrowUp: -2 }[ev.key]
+    if (!step) return
+    ev.preventDefault()
+    const items = [...list.current!.querySelectorAll<HTMLElement>('[role=option]')]
+    items[clamp(items.indexOf(document.activeElement as HTMLElement) + step, 0, items.length - 1)].focus()
+  }
+  return (
+    <div ref={root} className="mb-2.5" onKeyDown={onKeyDown}>
+      <span className="text-[11px] block mb-1" style={{ color: U.textFaint }}>{label}</span>
+      <button ref={button} type="button" role="combobox" aria-label={label} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
+        data-value={value} onClick={() => setOpen(o => !o)}
+        className="w-full flex items-center gap-2 text-left rounded-md px-2 py-1 border"
+        style={{ background: U.selectBg, borderColor: open ? U.accent : U.inputBorder, color: U.inputText }}>
+        <span className="block flex-shrink-0" style={{ width: 68 }}><Thumb picture={picture(shown ?? value)} /></span>
+        <span className="flex-1 min-w-0 text-xs leading-tight">
+          {current.label}
+          {current.hint && <span className="text-[10px] block mt-0.5" style={{ color: U.textMuted }}>{current.hint}</span>}
+        </span>
+        <span className="text-[10px]" aria-hidden="true" style={{ color: U.textFaint }}>{open ? '▲' : '▼'}</span>
+      </button>
+      {open && (
+        <div ref={list} id={listId} role="listbox" aria-label={label} className="grid grid-cols-2 gap-1 mt-1.5">
+          {options.map(o => {
+            const selected = o.value === value
+            return (
+              <button key={o.value} type="button" role="option" aria-selected={selected} data-value={o.value}
+                onClick={() => { onChange(o.value); close() }}
+                className="rounded-md border-2 py-1 px-0.5 text-left flex flex-col transition-opacity hover:opacity-80"
+                style={{ background: selected ? U.segActiveBg : U.selectBg, borderColor: selected ? U.accent : U.inputBorder, color: U.inputText }}>
+                <Thumb picture={picture(o.value)} />
+                <span data-name className="text-[11px] leading-tight mt-1 block">{o.label}</span>
+                {o.hint && <span className="text-[10px] leading-tight mt-0.5 block" style={{ color: U.textMuted }}>{o.hint}</span>}
+              </button>
+            )
+          })}
+        </div>
+      )}
+      {note && <p className="text-[11px] mt-1" style={{ color: U.textMuted }}>{note}</p>}
+    </div>
+  )
+}
+
+const DECEL_TYPE_OPTIONS: PictureOption<Decel['type']>[] = [
+  { value: 'variable', label: 'Barorreceptora simple' },
+  { value: 'variableComplicatedDuration', label: 'Barorreceptora complicada', hint: 'Regla de los 60: duración ≥60 s' },
+  { value: 'variableComplicatedDepth', label: 'Barorreceptora complicada', hint: 'Regla de los 60: nadir ≤60 lpm' },
+  { value: 'variableComplicatedAmplitude', label: 'Barorreceptora complicada', hint: 'Regla de los 60: amplitud ≥60 lpm' },
+  { value: 'variableShoulders', label: 'Barorreceptora con hombros' },
+  { value: 'late', label: 'Tardía (quimiorreceptora)', hint: 'Nadir 1 min después del acmé' },
+  { value: 'early', label: 'Precoz (espejo)', hint: 'Nadir coincide con el acmé' },
+  { value: 'prolonged', label: 'Prolongada', hint: '4 min' },
+]
+const typePicture = (type: Decel['type'] | 'ninguna'): Picture => type === 'ninguna' ? { kind: 'none' } : { kind: 'type', type }
+const decelPicture = (type: Decel['type']) => (shape: DecelShape): Picture => ({ kind: 'decel', type, shape })
+const accelPicture = (shape: AccelShape): Picture => ({ kind: 'accel', shape })
+const contrPicture = (shape: ContractionShape): Picture => ({ kind: 'contr', shape })
+
 // ── Selector «Forma» de una desaceleración o aceleración ──
 // `shape` es la elegida (sin valor = la de siempre) y `drawn` la que se ve. En «Natural» dice cuál tomó.
 // El motor anterior no tiene formas.
 const shapeName = <T,>(options: ShapeOption<T>[], shape: T) => options.find(o => o.value === shape)!.label
 const shortShapeName = <T,>(options: ShapeOption<T>[], shape: T) => shapeName(options, shape).split(' (')[0]
-function ShapeField<T extends string>({ shape, drawn, options, engine, uniform, onChange }: {
-  shape: T | undefined; drawn: T; options: ShapeOption<T>[]; engine: number; uniform?: boolean; onChange: (s: T) => void
+function ShapeField<T extends string>({ shape, drawn, options, picture, engine, uniform, onChange }: {
+  shape: T | undefined; drawn: T; options: ShapeOption<T>[]; picture: (s: T) => Picture; engine: number; uniform?: boolean; onChange: (s: T) => void
 }) {
   const U = useUI()
   if (engine !== ENGINE) return (
@@ -1872,7 +2050,7 @@ function ShapeField<T extends string>({ shape, drawn, options, engine, uniform, 
   )
   const name = shapeName(options, drawn)
   return (
-    <SelectField label="Forma" value={shape ?? options[1].value} options={options} onChange={onChange}
+    <PictureField label="Forma" value={shape ?? options[1].value} shown={drawn} options={options} picture={picture} onChange={onChange}
       note={shape === options[0].value ? `En este trazado: ${name[0].toLowerCase()}${name.slice(1)}${uniform ? ', igual en todas' : ''}` : undefined} />
   )
 }
@@ -1903,7 +2081,7 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
         { value: 'frecuentes', label: 'Frecuentes (~1 cada 4 min)' }, { value: 'reactivo', label: 'Reactivo (criterio NST)' },
       ]} />
       {p.accelBand !== 'ninguna' && (
-        <SelectField label="Forma de las aceleraciones" value={p.accelForma} options={ACCEL_SHAPES} onChange={v => set('accelForma', v)} />
+        <PictureField label="Forma de las aceleraciones" value={p.accelForma} options={ACCEL_SHAPES} picture={accelPicture} onChange={v => set('accelForma', v)} />
       )}
 
       <SectionTitle color="#f59e0b">Contracciones</SectionTitle>
@@ -1913,22 +2091,13 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
       <SelectField label="Intensidad" value={p.contrIntensidad} onChange={v => set('contrIntensidad', v)} options={[
         { value: 'normal', label: 'Normal' }, { value: 'intensa', label: 'Intensa' },
       ]} />
-      <SelectField label="Forma" value={p.contrForma} options={CONTR_SHAPES} onChange={v => set('contrForma', v)} />
+      <PictureField label="Forma" value={p.contrForma} options={CONTR_SHAPES} picture={contrPicture} onChange={v => set('contrForma', v)} />
 
       <SectionTitle color="#a78bfa">Desaceleraciones</SectionTitle>
-      <SelectField label="Tipo" value={p.decelType} options={[
-        { value: 'ninguna', label: 'Ninguna' },
-        { value: 'variable', label: 'Barorreceptora simple' },
-        { value: 'variableComplicatedDuration', label: 'Barorreceptora complicada — duración ≥60s' },
-        { value: 'variableComplicatedDepth', label: 'Barorreceptora complicada — nadir ≤60 lpm' },
-        { value: 'variableComplicatedAmplitude', label: 'Barorreceptora complicada — amplitud ≥60 lpm' },
-        { value: 'variableShoulders', label: 'Barorreceptora con hombros' },
-        { value: 'late', label: 'Tardía (quimiorreceptora)' },
-        { value: 'early', label: 'Precoz (espejo)' },
-        { value: 'prolonged', label: 'Prolongada' },
-      ]} onChange={v => onChange({ ...p, decelType: v, decelForma: v === 'ninguna' ? p.decelForma : keepShape(v, p.decelForma) })} />
+      <PictureField label="Tipo" value={p.decelType} options={[{ value: 'ninguna', label: 'Ninguna' }, ...DECEL_TYPE_OPTIONS]} picture={typePicture}
+        onChange={v => onChange({ ...p, decelType: v, decelForma: v === 'ninguna' ? p.decelForma : keepShape(v, p.decelForma) })} />
       {p.decelType !== 'ninguna' && (
-        <SelectField label="Forma" value={p.decelForma} options={decelShapes(p.decelType)} onChange={v => set('decelForma', v)} />
+        <PictureField label="Forma" value={p.decelForma} options={decelShapes(p.decelType)} picture={decelPicture(p.decelType)} onChange={v => set('decelForma', v)} />
       )}
       {p.decelType !== 'ninguna' && !isRegla60(p.decelType as Decel['type']) && (
         <SelectField label="Severidad" value={p.decelSeveridad} onChange={v => set('decelSeveridad', v)} options={[
@@ -2021,25 +2190,8 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
   return (
     <EventCard {...card} id={`decel-${index}`} title={`Desacel. #${index + 1}`} color={U.accent}
       summary={`${DECEL_SHORT_NAME[decel.type]} · min ${round2(decel.time)} · ${round2(decel.depth)} lpm · ${round2(decel.duration)} s${engine === ENGINE ? ` · ${shortShapeName(shapes, shape)}` : ''}`}>
-      <div className="mb-2">
-        <label className="text-[11px] block mb-1" style={{ color: U.textFaint }}>Tipo</label>
-        <select
-          value={decel.type}
-          onChange={ev => changeType(ev.target.value as Decel['type'])}
-          className="w-full text-xs rounded-md px-2 py-1.5 outline-none border"
-          style={{ background: U.selectBg, borderColor: U.inputBorder, color: U.inputText }}
-        >
-          <option value="variable">Barorreceptora simple</option>
-          <option value="variableComplicatedDuration">Barorreceptora complicada — duración ≥60s (regla de los 60)</option>
-          <option value="variableComplicatedDepth">Barorreceptora complicada — nadir ≤60 lpm (regla de los 60)</option>
-          <option value="variableComplicatedAmplitude">Barorreceptora complicada — amplitud ≥60 lpm (regla de los 60)</option>
-          <option value="variableShoulders">Barorreceptora con hombros</option>
-          <option value="late">Tardía (quimiorreceptora) — nadir 1 min después del acmé</option>
-          <option value="early">Precoz (espejo) — nadir coincide con el acmé</option>
-          <option value="prolonged">Prolongada (4 min)</option>
-        </select>
-      </div>
-      <ShapeField shape={decel.shape} drawn={shape} options={shapes} engine={engine} uniform={gradual}
+      <PictureField label="Tipo" value={decel.type} options={DECEL_TYPE_OPTIONS} picture={typePicture} onChange={changeType} />
+      <ShapeField shape={decel.shape} drawn={shape} options={shapes} picture={decelPicture(decel.type)} engine={engine} uniform={gradual}
         onChange={v => onChange({ ...decel, shape: v, variant: decel.variant ?? index })} />
       <Slider label="Inicio"      value={decel.time}     min={0}  max={card.traceDuration} step={0.1} unit="min" onChange={v => onChange({ ...decel, time: v })} />
       <Slider label="Profundidad" value={decel.depth}    min={5}  max={150} jump={5} unit="lpm" onChange={v => onChange({ ...decel, depth: v })} />
@@ -2120,7 +2272,7 @@ function AccelCard({ accel, index, engine, seed, onChange, ...card }: CardProps 
   return (
     <EventCard {...card} id={`accel-${index}`} title={`Acel. #${index + 1}`} color={ACCEL_COLOR}
       summary={`min ${round2(accel.time)} · ${round2(accel.amplitude)} lpm · ${round2(accel.duration)} s${engine === ENGINE ? ` · ${shortShapeName(ACCEL_SHAPES, shape)}` : ''}`}>
-      <ShapeField shape={accel.shape} drawn={shape} options={ACCEL_SHAPES} engine={engine}
+      <ShapeField shape={accel.shape} drawn={shape} options={ACCEL_SHAPES} picture={accelPicture} engine={engine}
         onChange={v => onChange({ ...accel, shape: v, variant: accel.variant ?? index })} />
       <Slider label="Inicio"   value={accel.time}      min={0}  max={card.traceDuration} step={0.1} unit="min" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, time: v })} />
       <Slider label="Amplitud" value={accel.amplitude} min={5}  max={45}  typedMax={80}  jump={5} unit="lpm" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, amplitude: v })} />
@@ -2137,7 +2289,7 @@ function ContractionCard({ c, index, onChange, ...card }: CardProps & {
   return (
     <EventCard {...card} id={`contr-${index}`} title={`Contracción #${index + 1}`} color={TOCO_COLOR}
       summary={`min ${round2(c.time)} · ${round2(c.duration)} min · ${round2(c.amplitude)} mmHg · ${CONTR_SHAPES.find(o => o.value === shape)!.label.split(' (')[0]}`}>
-      <SelectField label="Forma" value={shape} options={CONTR_SHAPES} onChange={v => onChange({ ...c, shape: v })} />
+      <PictureField label="Forma" value={shape} options={CONTR_SHAPES} picture={contrPicture} onChange={v => onChange({ ...c, shape: v })} />
       <Slider label="Acmé"       value={c.time}      min={0}   max={card.traceDuration} step={0.1} unit="min" color={TOCO_COLOR} onChange={v => onChange({ ...c, time: v })} />
       <Slider label="Duración"   value={c.duration}  min={0.2} max={2.5} typedMax={10} step={0.05} jump={0.1} unit="min" color={TOCO_COLOR} onChange={v => onChange({ ...c, duration: v })} />
       <Slider label="Intensidad" value={c.amplitude} min={10}  max={100} jump={5} unit="mmHg" color={TOCO_COLOR} onChange={v => onChange({ ...c, amplitude: v })} />
