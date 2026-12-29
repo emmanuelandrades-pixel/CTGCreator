@@ -129,8 +129,28 @@ interface CTGConfig {
   highlight?: Highlight | null // franja que marca el elemento seleccionado (solo en pantalla)
   engine?: number            // motor que dibuja la FCF (ver ENGINE); sin valor = 1
   seed?: number              // motor 2: elige el dibujo. El mismo caso con la misma semilla se ve siempre igual
+  cycling?: Cycling | null
 }
 interface Highlight { t0: number; t1: number; zone: 'fhr' | 'toco'; color: string }
+
+// ── Cycling ───────────────────────────────────────────────
+// Alternancia de reposo (variabilidad baja) y actividad (la del tramo), en minutos.
+interface Cycling { start: number; rest: number; active: number; restVar: number } // restVar en lpm
+const CYCLING_DEFAULT: Cycling = { start: 10, rest: 20, active: 20, restVar: 4 }
+const CYCLING_CHANGE = 1.5 // min que tarda en pasar de un estado al otro
+
+// 0 = actividad, 1 = reposo.
+function restLevel({ start, rest, active }: Cycling, t: number) {
+  if (t < start) return 0
+  const u = (t - start) % (rest + active)
+  if (u >= rest) return 1 - smoothstep(0, CYCLING_CHANGE, u - rest)
+  return start === 0 && t < rest ? 1 : smoothstep(0, CYCLING_CHANGE, u) // si parte en reposo, ya viene en reposo
+}
+function restPeriods({ start, rest, active }: Cycling, duration: number) {
+  const out: [number, number][] = []
+  for (let t = start; t < duration; t += rest + active) out.push([round2(t), round2(Math.min(t + rest, duration))])
+  return out
+}
 
 // ── Maths ─────────────────────────────────────────────────
 const hash       = (n: number) => { const s = Math.sin(n * 12.9898) * 43758.5453; return (s - Math.floor(s)) - 0.5 }
@@ -296,6 +316,7 @@ interface AssistedParams {
   duration: number
   baseline: number
   varBand: VarBand
+  cycling: Cycling | null
   accelBand: AccelBand
   contrFreq10: number        // contracciones por 10 min
   contrIntensidad: ContrIntensidad
@@ -364,7 +385,7 @@ const keepShape = (type: Decel['type'], shape: DecelShape | undefined) =>
   shape === undefined || decelShapes(type).some(o => o.value === shape) ? shape : 'natural'
 
 const ASSISTED_START: AssistedParams = {
-  duration: 20, baseline: 140, varBand: 'normal', accelBand: 'ocasionales',
+  duration: 20, baseline: 140, varBand: 'normal', cycling: null, accelBand: 'ocasionales',
   contrFreq10: 3, contrIntensidad: 'normal', contrForma: CONTR_DEFAULT_SHAPE, accelForma: 'natural', decelForma: 'natural',
   decelType: 'ninguna', decelSeveridad: 'moderada', decelFrecuencia: 'recurrentes',
 }
@@ -389,8 +410,8 @@ function round2(n: number) { return parseFloat(n.toFixed(2)) }
 // Semilla: número que elige el dibujo de un caso. La versión 1 de una propuesta sale de sus propios
 // parámetros; cada versión siguiente avanza un paso fijo, así que siempre se puede volver a la anterior.
 const seedForVersion = (base: number, version: number) => base + (version - 1) * 1237
-// Las formas elegidas no entran en la semilla: cambiarlas deja igual el resto del caso.
-const assistedSeed = ({ contrForma, accelForma, decelForma, ...p }: AssistedParams) => {
+// Las formas elegidas y el cycling no entran en la semilla: cambiarlos deja igual el resto del caso.
+const assistedSeed = ({ cycling, contrForma, accelForma, decelForma, ...p }: AssistedParams) => {
   let h = 7
   for (const ch of JSON.stringify(Object.entries(p).sort())) h = (h * 31 + ch.charCodeAt(0)) % 9973
   return h + 1
@@ -503,7 +524,8 @@ function buildAssistedAccels(p: AssistedParams, decels: Decel[], seed: number): 
   if (p.accelBand === 'reactivo') for (let block = 0; block < p.duration; block += 20) wanted.push(block + 5, block + 13)
   else for (let t = 5; t < p.duration; t += p.accelBand === 'frecuentes' ? 4 : 10) wanted.push(t)
 
-  const busy = decels.map(d => elementSpan('decel', d))
+  // Tampoco van en los períodos de reposo del cycling.
+  const busy = [...decels.map(d => elementSpan('decel', d)), ...(p.cycling ? restPeriods(p.cycling, p.duration) : [])]
   const out: Accel[] = []
   wanted.forEach((t, i) => {
     const amplitude = Math.round(ACCEL_DEFAULT_AMPLITUDE * (1 + 0.2  * vary(seed, 10, i)))
@@ -530,10 +552,11 @@ function generateAssistedProposal(p: AssistedParams, version = 1): AssistedPropo
   const contractions = buildAssistedContractions(p, seed)
   const decels = buildAssistedDecels(p, contractions, segments, seed)
   const accels = buildAssistedAccels(p, decels, seed)
-  return { segments, accels, decels, contractions, tocoSegments, seed }
+  return { segments, accels, decels, contractions, tocoSegments, seed, cycling: p.cycling }
 }
 interface AssistedProposal {
   segments: Segment[]; accels: Accel[]; decels: Decel[]; contractions: Contraction[]; tocoSegments: TocoSegment[]; seed: number
+  cycling: Cycling | null
 }
 
 // ── Importar / nombrar casos ──────────────────────────────
@@ -541,7 +564,7 @@ interface CaseFile {
   name?: string
   segments: Segment[]; accels: Accel[]; duration: number
   decels: Decel[]; contractions: Contraction[]; tocoSegments: TocoSegment[]
-  engine: number; seed: number
+  engine: number; seed: number; cycling: Cycling | null
 }
 
 const DECEL_TYPES: Decel['type'][] = [
@@ -588,6 +611,11 @@ function parseCaseFile(text: string): { ok: true; data: CaseFile } | { ok: false
     badShape('Aceleración', raw.accels, () => ACCEL_SHAPES)
   if (shapeErr) return { ok: false, error: shapeErr }
 
+  // Los primeros archivos traían "cycling" como sí/no, de una función que ya no existe: se ignora.
+  const cy = raw.cycling && typeof raw.cycling === 'object' ? raw.cycling : null
+  if (cy && !(['start', 'rest', 'active', 'restVar'].every(k => isNum(cy[k])) && cy.start >= 0 && cy.rest >= 1 && cy.active >= 1 && cy.restVar >= 0))
+    return { ok: false, error: 'Los valores de "cycling" no son válidos.' }
+
   const byTime = <T extends { time: number }>(l: T[]) => [...l].sort((a, b) => a.time - b.time)
   return {
     ok: true,
@@ -599,6 +627,7 @@ function parseCaseFile(text: string): { ok: true; data: CaseFile } | { ok: false
       // Sin marca = guardado antes del motor 2: se sigue dibujando con el original.
       engine: raw.engine === ENGINE ? ENGINE : 1,
       seed: isNum(raw.seed) ? raw.seed : 1,
+      cycling: cy && { start: cy.start, rest: cy.rest, active: cy.active, restVar: cy.restVar },
     },
   }
 }
@@ -1176,9 +1205,13 @@ const ENGINE = 2
 const defaultRecovery = (type: Decel['type'], engine: number) => isComplicated(type) ? 25 : engine >= 2 ? 20 : 12
 
 function fhrSampler(config: CTGConfig): (t: number, x: number) => number | null {
-  const { segments, decels, accels } = config
-  if ((config.engine ?? 1) < 2) return (t, x) => {
+  const { segments, decels, accels, cycling } = config
+  const valuesAt = (t: number) => {
     const sv = getSegmentValues(segments, t)
+    return cycling && sv.varAmp > cycling.restVar ? { ...sv, varAmp: lerp(sv.varAmp, cycling.restVar, restLevel(cycling, t)) } : sv
+  }
+  if ((config.engine ?? 1) < 2) return (t, x) => {
+    const sv = valuesAt(t)
     // artefacto: pérdida de señal, con la intensidad del tramo activo en este instante
     if (sv.artifact > 0 && signalLost(t, sv.artifact)) return null
     const v    = variabilityAt(x * 0.5, sv.varAmp, sv.stv)
@@ -1204,14 +1237,14 @@ function fhrSampler(config: CTGConfig): (t: number, x: number) => number | null 
     let near = 0, n = 0 // nivel medio de la línea visible en el minuto de antes y el de después
     for (let k = 4; k <= 60; k += 4) for (const x of [w.from - k, w.to + k]) {
       if (x < 0 || x > config.duration * 60) continue
-      const sv = getSegmentValues(segments, x / 60)
+      const sv = valuesAt(x / 60)
       near += background(x, sv.varAmp, sv.stv ?? 0.35, 1); n++
     }
     near /= n || 1
     const visible = Math.min(w.size, Math.max(17, (w.down ? 0.75 : 0.9) * w.size))
     let top = 0, exact = Infinity, seen = Infinity
     for (let x = Math.ceil(w.from); x <= w.to; x++) {
-      const sv = getSegmentValues(segments, x / 60)
+      const sv = valuesAt(x / 60)
       const h = w.at(x, sv.varAmp)
       if (h <= 0) continue
       const bg = sign * background(x, sv.varAmp, sv.stv ?? 0.35, w.keep(x))
@@ -1224,7 +1257,7 @@ function fhrSampler(config: CTGConfig): (t: number, x: number) => number | null 
 
   const shift = seedShift(config)
   return (t, x) => {
-    const sv = getSegmentValues(segments, t)
+    const sv = valuesAt(t)
     if (sv.artifact > 0 && signalLost(t + shift / 60, sv.artifact)) return null
     let fall = 0, lift = 0, keep = 1
     for (const w of waves) {
@@ -1822,6 +1855,7 @@ function Toggle({ label, value, onChange }: { label: string; value: boolean; onC
     <div className="flex items-center justify-between mb-3">
       <span className="text-xs" style={{ color: U.textMuted }}>{label}</span>
       <button
+        type="button" role="switch" aria-checked={value} aria-label={label}
         onClick={() => onChange(!value)}
         className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors"
         style={{ background: value ? U.accent : U.toggleOff }}
@@ -1864,6 +1898,7 @@ type Picture =
   | { kind: 'decel'; type: Decel['type']; shape: DecelShape }
   | { kind: 'accel'; shape: AccelShape }
   | { kind: 'contr'; shape: ContractionShape }
+  | { kind: 'var'; band: VarBand }
 interface Drawing { fhr?: string; toco?: string; guide?: string; mark?: string; text?: { x: number; y: number; s: string } }
 const PIC_W = 100, PIC_H = 44, PIC_SEED = 77
 
@@ -1883,6 +1918,12 @@ function computeDrawing(pic: Picture): Drawing {
   const toco = (c: CTGConfig) => { const f = tocoSampler(c); return (x: number) => f(x / 60, x).v }
 
   if (pic.kind === 'none') return { fhr: line(180, 45, 160, 4, 28, fhr(config(180, {}))) }
+
+  if (pic.kind === 'var') {
+    const c = config(120, {})
+    c.segments = [{ ...c.segments[0], ...VAR_BAND_VALUES[pic.band] }]
+    return { fhr: line(120, 108, 180, 2, PIC_H - 2, fhr(c)) }
+  }
 
   if (pic.kind === 'contr') {
     // «Natural»: tres seguidas, para que se vea que cada una sale distinta.
@@ -2055,6 +2096,47 @@ function ShapeField<T extends string>({ shape, drawn, options, picture, engine, 
   )
 }
 
+// ── CyclingField (General y Asistido) ──────────────────────
+function CyclingField({ value: c, onChange, duration, varAmp }: {
+  value: Cycling | null; onChange: (c: Cycling | null) => void; duration: number
+  varAmp: number // la mayor variabilidad del trazado
+}) {
+  const U = useUI()
+  const last = useRef(CYCLING_DEFAULT) // para recuperar los valores al apagar y volver a encender
+  useEffect(() => { if (c) last.current = c }, [c])
+  const set = (k: keyof Cycling) => (v: number) => onChange({ ...c!, [k]: v })
+  const periods = c ? restPeriods(c, duration) : []
+  return (
+    <div className="mb-2.5">
+      <Toggle label="Cycling" value={!!c} onChange={on => onChange(on ? last.current : null)} />
+      <p className="text-[11px] -mt-1.5 mb-2" style={{ color: U.textFaint }}>
+        Alterna períodos de reposo fetal (variabilidad baja) y de actividad (la variabilidad elegida).
+      </p>
+      {c && (
+        <div className="p-3 pb-1 rounded-xl border" style={{ background: U.editBg, borderColor: U.editBorder }}>
+          <Slider label="Primer reposo" value={c.start}  min={0} max={duration} unit="min" onChange={set('start')} />
+          <Slider label="Reposo"        value={c.rest}   min={5} max={90} jump={5} unit="min" onChange={set('rest')} />
+          <Slider label="Actividad"     value={c.active} min={5} max={90} jump={5} unit="min" onChange={set('active')} />
+          <Slider label="Variabilidad en reposo" value={c.restVar} min={0} max={10} step={0.5} unit="lpm" color={varColor(c.restVar)}
+            note={varLabel(c.restVar)} onChange={set('restVar')} />
+          <p className="text-[11px] mb-2" style={{ color: U.textMuted }}>
+            {periods.length ? `Reposo en: ${periods.map(([a, b]) => `min ${a} a ${b}`).join(' · ')}` : 'El trazado termina antes del primer reposo.'}
+          </p>
+          {varAmp <= c.restVar && (
+            <p className="text-[11px] mb-2" style={{ color: '#f59e0b' }}>⚠ No hay variabilidad mayor que la de reposo: el cycling no se va a notar.</p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const VAR_BAND_OPTIONS: PictureOption<VarBand>[] = [
+  { value: 'ausente', label: 'Ausente', hint: 'Menos de 2 lpm' }, { value: 'minima', label: 'Mínima', hint: '2 a menos de 5 lpm' },
+  { value: 'normal', label: 'Normal', hint: '5 a 25 lpm' }, { value: 'marcada', label: 'Marcada', hint: 'Más de 25 lpm' },
+]
+const varPicture = (band: VarBand): Picture => ({ kind: 'var', band })
+
 // ── AssistedPanel (modo Asistido) ──────────────────────────
 function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
   params: AssistedParams; onChange: (p: AssistedParams) => void
@@ -2072,10 +2154,8 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
       <SectionTitle>Trazado</SectionTitle>
       <Slider label="Duración" value={p.duration} min={5} max={DURATION_MAX} unit="min" onChange={v => set('duration', v)} />
       <Slider label="FCF Basal" value={p.baseline} min={60} max={210} jump={5} unit="lpm" color={U.fhrText} onChange={v => set('baseline', v)} />
-      <SelectField label="Variabilidad" value={p.varBand} onChange={v => set('varBand', v)} options={[
-        { value: 'ausente', label: 'Ausente' }, { value: 'minima', label: 'Mínima' },
-        { value: 'normal', label: 'Normal' }, { value: 'marcada', label: 'Marcada' },
-      ]} />
+      <PictureField label="Variabilidad" value={p.varBand} options={VAR_BAND_OPTIONS} picture={varPicture} onChange={v => set('varBand', v)} />
+      <CyclingField value={p.cycling} onChange={v => set('cycling', v)} duration={p.duration} varAmp={VAR_BAND_VALUES[p.varBand].varAmp} />
       <SelectField label="Aceleraciones" value={p.accelBand} onChange={v => set('accelBand', v)} options={[
         { value: 'ninguna', label: 'Ninguna' }, { value: 'ocasionales', label: 'Ocasionales (~1 cada 10 min)' },
         { value: 'frecuentes', label: 'Frecuentes (~1 cada 4 min)' }, { value: 'reactivo', label: 'Reactivo (criterio NST)' },
@@ -2434,6 +2514,7 @@ export default function App() {
   const [activeSegId,   setActiveSegId]   = useState(0)
   const [accels,        setAccels]        = useState<Accel[]>([])
   const [duration,      setDuration]      = useState(20)
+  const [cycling,       setCycling]       = useState<Cycling | null>(null)
   const [decels,        setDecels]        = useState<Decel[]>([])
   const [contractions,  setContractions]  = useState<Contraction[]>([])
   const [tocoSegments,    setTocoSegments]    = useState<TocoSegment[]>([{ id: 0, time: 0, tone: 10, noise: 15, artifact: 0 }])
@@ -2524,15 +2605,15 @@ export default function App() {
       activeSegTime: activeSeg?.time ?? 0,
       paper,
       tocoSegments, activeTocoSegTime: activeTocoSeg?.time ?? 0,
-      highlight, engine, seed,
+      highlight, engine, seed, cycling,
     })
-  }, [segments, accels, duration, decels, contractions, activeSegId, paper, tocoSegments, activeTocoSegId, highlight, engine, seed])
+  }, [segments, accels, duration, decels, contractions, activeSegId, paper, tocoSegments, activeTocoSegId, highlight, engine, seed, cycling])
 
   const showProposal = (params: AssistedParams, v: number) => {
     const proposal = generateAssistedProposal(params, v)
     setGenerated({ params, proposal })
     setSelection(null); setOpenCards(FIRST_CARDS)
-    setDuration(params.duration)
+    setDuration(params.duration); setCycling(proposal.cycling)
     setSegments(proposal.segments); setActiveSegId(0)
     setTocoSegments(proposal.tocoSegments); setActiveTocoSegId(0)
     setAccels(proposal.accels); setDecels(proposal.decels); setContractions(proposal.contractions)
@@ -2544,7 +2625,7 @@ export default function App() {
   const untouched = !!generated && duration === generated.params.duration
     && segments === generated.proposal.segments && tocoSegments === generated.proposal.tocoSegments
     && accels === generated.proposal.accels && decels === generated.proposal.decels
-    && contractions === generated.proposal.contractions
+    && contractions === generated.proposal.contractions && cycling === generated.proposal.cycling
   const goToVersion = (v: number) => untouched ? showProposal(generated!.params, v) : setVersion(v)
 
   // Lo que se agrega parte en «Natural», con su propio número (el motor anterior no tiene formas).
@@ -2679,7 +2760,7 @@ export default function App() {
       name,
       engine, ...(engine === ENGINE ? { seed } : {}),
       segments, accels, duration, decels, contractions,
-      tocoSegments,
+      tocoSegments, ...(cycling ? { cycling } : {}),
     }, null, 2)], { type: 'application/json' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob); a.download = caseFileName(name, 'json'); a.click()
@@ -2694,7 +2775,7 @@ export default function App() {
       const c = parsed.data
       nextId = Math.max(0, ...c.segments.map(s => s.id)) + 1
       nextTocoId = Math.max(0, ...c.tocoSegments.map(s => s.id)) + 1
-      setDuration(c.duration)
+      setDuration(c.duration); setCycling(c.cycling)
       setSegments(c.segments); setActiveSegId(c.segments[0].id)
       setTocoSegments(c.tocoSegments); setActiveTocoSegId(c.tocoSegments[0].id)
       setAccels(c.accels); setDecels(c.decels); setContractions(c.contractions)
@@ -2714,7 +2795,7 @@ export default function App() {
       segments, accels, duration, decels, contractions,
       activeSegTime: 0, paper: true,
       tocoSegments, activeTocoSegTime: 0,
-      engine, seed,
+      engine, seed, cycling,
     })
     exportCanvas.toBlob(blob => {
       if (!blob) return
@@ -2843,6 +2924,9 @@ export default function App() {
                 >Usar el motor nuevo</button>
               </div>
             )}
+
+            <SectionTitle>Reposo y actividad fetal</SectionTitle>
+            <CyclingField value={cycling} onChange={setCycling} duration={duration} varAmp={Math.max(...segments.map(s => s.varAmp))} />
 
             <SectionTitle color={U.accent}>Tramos FCF ({segments.length})</SectionTitle>
             <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona FCF del trazado para iniciar un tramo nuevo</p>
