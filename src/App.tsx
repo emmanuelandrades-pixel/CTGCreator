@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
-import { ArrowLeft, FolderOpen, Pause, Play, RotateCcw } from 'lucide-react'
+import { ArrowLeft, FolderOpen, Maximize, MonitorUp, Pause, Play, RotateCcw } from 'lucide-react'
 
 // ── Tema de interfaz (claro «gris suave» / oscuro) ────────
 // Independiente del estilo del trazado (papel/pantalla). Mantiene la paleta
@@ -1782,6 +1782,32 @@ function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: nu
   ctx.font = 'bold 7px system-ui'; ctx.fillText('mmHg', AXIS_W - 5, TOCO_BOTTOM - 2)
 }
 
+// ── Comunicación con la pantalla de estudiantes ───────────
+// Única pieza que sabe cómo viajan los datos: hoy, entre dos ventanas del mismo computador. Para hacerlo por
+// red basta con reemplazar openLink. Por aquí pasan solo los valores ya emitidos: nada del caso ni de lo que viene.
+type LiveMessage =
+  | { type: 'all'; samples: LiveSample[]; cmPerMin: number; paper: boolean } // todo lo emitido (al conectarse o partir de nuevo)
+  | { type: 'more'; from: number; samples: LiveSample[] }                    // lo nuevo, desde la posición `from`
+  | { type: 'speed'; cmPerMin: number }
+  | { type: 'hello' }                                                        // la pantalla de estudiantes pide todo
+interface LiveLink { send: (m: LiveMessage) => void; close: () => void }
+function openLink(room: string, onMessage: (m: LiveMessage) => void): LiveLink {
+  const channel = new BroadcastChannel(`ctg-en-vivo-${room}`)
+  channel.onmessage = ev => onMessage(ev.data)
+  return { send: m => channel.postMessage(m), close: () => channel.close() }
+}
+const STUDENT_PARAM = 'estudiantes' // ?estudiantes=<sala> abre la pantalla de estudiantes
+const ROOM = Date.now().toString(36) // una sala por ventana de instructor, para no mezclar dos simulaciones
+
+// Llama a `tick` cada `ms`. Usa un hilo aparte porque el navegador frena los temporizadores
+// de una ventana tapada o minimizada, y la del instructor puede quedar así.
+function startTicker(tick: () => void, ms: number) {
+  const url = URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${ms})`], { type: 'text/javascript' }))
+  const worker = new Worker(url)
+  worker.onmessage = tick
+  return () => { worker.terminate(); URL.revokeObjectURL(url) }
+}
+
 // ── Exportación PNG con tamaño físico real (solo para descarga) ──
 // Papel a 1 cm/min. Banda FCF: 8 cm · banda de escala: 1 cm · banda TOCO: 4 cm.
 // DPI = 96: la mayoría de navegadores y visores de imagen IGNORAN el
@@ -2909,6 +2935,41 @@ function ComingList({ sim, caseEnd, onChange }: { sim: LiveSim; caseEnd: number;
   )
 }
 
+// Lo que marca el monitor: se lee una vez por segundo.
+function liveReadout(samples: LiveSample[]) {
+  const s = samples[Math.floor((samples.length - 1) / LIVE_HZ) * LIVE_HZ]
+  return {
+    fhr: s.fhr === null ? '---' : String(Math.round(s.fhr)),
+    toco: s.tocoLost ? '---' : String(Math.round(s.toco)),
+    time: clockText((samples.length - 1) / LIVE_HZ),
+  }
+}
+
+// Lienzo que ocupa todo el espacio disponible. Devuelve la función que lo vuelve a dibujar.
+function useLiveCanvas(samples: () => LiveSample[] | null, cmPerMin: number, paper: boolean, maxHeight = Infinity) {
+  const areaRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  useEffect(() => {
+    const area = areaRef.current!
+    const watch = new ResizeObserver(() => setSize({ width: area.clientWidth, height: Math.min(area.clientHeight, maxHeight) }))
+    watch.observe(area)
+    return () => watch.disconnect()
+  }, [])
+  const draw = useRef(() => {})
+  draw.current = () => {
+    const line = samples()
+    if (line && canvasRef.current && size.width > AXIS_W && size.height > 0) drawLive(canvasRef.current, line, cmPerMin, paper, size.width, size.height)
+  }
+  useEffect(() => draw.current(), [size, cmPerMin, paper])
+  const view = (
+    <div ref={areaRef} className="w-full h-full flex items-center overflow-hidden">
+      <canvas ref={canvasRef} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 8 }} />
+    </div>
+  )
+  return { view, draw }
+}
+
 interface Scenario { name: string; config: CTGConfig }
 
 function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void }) {
@@ -2919,40 +2980,40 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
   const [running, setRunning] = useState(false)
   const [rate, setRate] = useState(1)           // avance del tiempo
   const [cmPerMin, setCmPerMin] = useState(1)   // velocidad del papel
-  const [size, setSize] = useState({ width: 0, height: 0 })
   const [, refresh] = useState(0)               // vuelve a escribir los números cuando cambia el segundo
   const [, replan] = useState(0)                // y el panel cuando el instructor cambia algo
-  const areaRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const { paper, duration } = scenario.config
+  const { view, draw } = useLiveCanvas(() => simRef.current!.samples, cmPerMin, paper, CANVAS_H * 2.4)
 
+  // Pantalla de estudiantes: recibe todo al conectarse o partir de nuevo, y después solo lo que va saliendo.
+  const link = useRef<LiveLink>()
+  const sendAll = useRef(() => {})
+  sendAll.current = () => link.current?.send({ type: 'all', samples: simRef.current!.samples, cmPerMin, paper })
   useEffect(() => {
-    const area = areaRef.current!
-    const watch = new ResizeObserver(() => setSize({ width: area.clientWidth, height: Math.min(area.clientHeight, CANVAS_H * 2.4) }))
-    watch.observe(area)
-    return () => watch.disconnect()
+    link.current = openLink(ROOM, m => { if (m.type === 'hello') sendAll.current() })
+    return () => link.current!.close()
   }, [])
-
-  const draw = useRef(() => {})
-  draw.current = () => {
-    if (canvasRef.current && size.width > AXIS_W && size.height > 0) drawLive(canvasRef.current, simRef.current!.samples, cmPerMin, paper, size.width, size.height)
+  useEffect(() => { sendAll.current(); draw.current() }, [scenario])
+  useEffect(() => link.current!.send({ type: 'speed', cmPerMin }), [cmPerMin])
+  const openStudents = () => {
+    const w = window.open(`${window.location.pathname}?${STUDENT_PARAM}=${ROOM}`, 'ctg-estudiantes', 'popup,width=1280,height=720')
+    if (!w) window.alert('El navegador bloqueó la ventana. Permite las ventanas emergentes para este sitio y vuelve a intentarlo.')
   }
-  useEffect(() => draw.current(), [size, cmPerMin, scenario])
 
   // El avance se mide con el reloj del computador, así el tiempo es exacto aunque la pantalla se atrase.
   useEffect(() => {
     if (!running) return
     let last = performance.now()
-    const id = window.setInterval(() => {
-      const now = performance.now()
-      const fresh = advanceLive(simRef.current!, (now - last) / 1000 * rate)
+    return startTicker(() => {
+      const now = performance.now(), sim = simRef.current!, from = sim.samples.length
+      const fresh = advanceLive(sim, Math.min((now - last) / 1000, 60) * rate) // si el computador se durmió, no lo recupera entero
       last = now
       if (!fresh) return
+      link.current!.send({ type: 'more', from, samples: sim.samples.slice(from) })
       draw.current()
-      refresh(Math.floor(simRef.current!.clock))
+      refresh(Math.floor(sim.clock))
     }, 40)
-    return () => window.clearInterval(id)
   }, [running, rate])
 
   const mayDiscard = (question: string) => sim.clock < 60 || window.confirm(question)
@@ -2972,8 +3033,7 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
     })
   }
 
-  // Los números se leen una vez por segundo, como en el monitor.
-  const shown = sim.samples[Math.floor((sim.samples.length - 1) / LIVE_HZ) * LIVE_HZ]
+  const shown = liveReadout(sim.samples)
   const caseOver = sim.clock >= duration * 60
   const status = caseOver ? 'Caso terminado: sigue con los últimos valores'
     : running ? 'En curso' : sim.clock > 0 ? 'En pausa' : 'Listo para iniciar'
@@ -2993,9 +3053,9 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
         </div>
         <div className="ml-auto flex items-baseline gap-6 tabular-nums" style={{ color: U.headerText }}>
           {[
-            { name: 'FCF', value: shown.fhr === null ? '---' : String(Math.round(shown.fhr)), unit: 'lpm', color: U.fhrText },
-            { name: 'TOCO', value: shown.tocoLost ? '---' : String(Math.round(shown.toco)), unit: 'mmHg', color: TOCO_COLOR },
-            { name: 'Tiempo', value: clockText(sim.clock), unit: '', color: U.headerText },
+            { name: 'FCF', value: shown.fhr, unit: 'lpm', color: U.fhrText },
+            { name: 'TOCO', value: shown.toco, unit: 'mmHg', color: TOCO_COLOR },
+            { name: 'Tiempo', value: shown.time, unit: '', color: U.headerText },
           ].map(n => (
             <div key={n.name} className="flex items-baseline gap-1.5">
               <span className="text-[11px]" style={{ color: U.textMuted }}>{n.name}</span>
@@ -3008,11 +3068,7 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
 
       <div className="flex-1 min-h-0 flex">
         <div className="flex-1 min-w-0 flex flex-col">
-          <div className="flex-1 min-h-0 p-3">
-            <div ref={areaRef} className="w-full h-full flex items-center overflow-hidden">
-              <canvas ref={canvasRef} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 8 }} />
-            </div>
-          </div>
+          <div className="flex-1 min-h-0 p-3">{view}</div>
           <ComingList sim={sim} caseEnd={duration} onChange={() => replan(n => n + 1)} />
         </div>
         <InstructorPanel sim={sim} onChange={() => replan(n => n + 1)} />
@@ -3042,7 +3098,72 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
         <button className={`${secondary} ml-auto`} style={secondaryStyle} onClick={() => fileRef.current?.click()}>
           <FolderOpen size={14} /> Cargar escenario
         </button>
+        <button className={secondary} style={secondaryStyle} onClick={openStudents}>
+          <MonitorUp size={14} /> Abrir pantalla de estudiantes
+        </button>
       </div>
+    </div>
+  )
+}
+
+// ── Pantalla de estudiantes ───────────────────────────────
+// Solo el trazado y los números. El botón de pantalla completa aparece al mover el mouse.
+function StudentScreen({ room }: { room: string }) {
+  const samples = useRef<LiveSample[] | null>(null)
+  const [cmPerMin, setCmPerMin] = useState(1)
+  const [paper, setPaper] = useState(true)
+  const [n, setNumbers] = useState<ReturnType<typeof liveReadout> | null>(null)
+  const [pointer, setPointer] = useState(false)
+  const { view, draw } = useLiveCanvas(() => samples.current, cmPerMin, paper)
+
+  useEffect(() => {
+    document.title = 'Monitor fetal'
+    const show = () => { draw.current(); setNumbers(liveReadout(samples.current!)) }
+    const link = openLink(room, m => {
+      if (m.type === 'all') { samples.current = m.samples; setCmPerMin(m.cmPerMin); setPaper(m.paper); show() }
+      else if (m.type === 'speed') setCmPerMin(m.cmPerMin)
+      else if (m.type === 'more') {
+        if (samples.current?.length !== m.from) { link.send({ type: 'hello' }); return } // se perdió algo: pide todo otra vez
+        samples.current.push(...m.samples)
+        show()
+      }
+    })
+    link.send({ type: 'hello' })
+    return link.close
+  }, [room])
+  useEffect(() => {
+    let timer = 0
+    const onMove = () => { setPointer(true); window.clearTimeout(timer); timer = window.setTimeout(() => setPointer(false), 2500) }
+    window.addEventListener('mousemove', onMove)
+    return () => { window.removeEventListener('mousemove', onMove); window.clearTimeout(timer) }
+  }, [])
+
+  const big = 'clamp(48px, 13vh, 170px)', small = 'clamp(14px, 2.6vh, 30px)'
+  return (
+    <div className="h-screen flex flex-col overflow-hidden" style={{ background: '#050816', cursor: pointer ? 'default' : 'none' }}>
+      <div className="shrink-0 flex items-end justify-between px-[3vw] py-[2vh] tabular-nums" style={{ gap: '3vw' }}>
+        {[
+          { name: 'FCF', unit: 'lpm', value: n?.fhr, color: '#6EE7FF' },
+          { name: 'TOCO', unit: 'mmHg', value: n?.toco, color: '#fbbf24' },
+          { name: 'Tiempo', unit: '', value: n?.time, color: '#f8fafc' },
+        ].map(({ name, unit, value, color }) => (
+          <div key={name} style={{ color }}>
+            <p style={{ fontSize: small, lineHeight: 1.2 }}>{name} {unit && <span style={{ opacity: 0.75 }}>{unit}</span>}</p>
+            <p className="font-bold" style={{ fontSize: big, lineHeight: 1 }}>{value ?? '---'}</p>
+          </div>
+        ))}
+      </div>
+      <div className="flex-1 min-h-0 px-3 pb-3 relative">
+        {view}
+        {!n && <p className="absolute inset-0 flex items-center justify-center" style={{ color: '#94a3b8', fontSize: small }}>Esperando la señal del monitor</p>}
+      </div>
+      {pointer && !document.fullscreenElement && (
+        <button onClick={() => { document.documentElement.requestFullscreen?.(); setPointer(false) }}
+          className="fixed bottom-6 right-6 inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold text-white"
+          style={{ background: '#0891b2' }}>
+          <Maximize size={16} /> Pantalla completa
+        </button>
+      )}
     </div>
   )
 }
@@ -3052,6 +3173,11 @@ let nextId = 1
 let nextTocoId = 1
 
 export default function App() {
+  const room = new URLSearchParams(window.location.search).get(STUDENT_PARAM)
+  return room ? <StudentScreen room={room} /> : <Editor />
+}
+
+function Editor() {
   const [segments,      setSegments]      = useState<Segment[]>([{ id: 0, time: 0, baseline: 140, varAmp: 12, stv: 0.35, artifact: 0 }])
   const [activeSegId,   setActiveSegId]   = useState(0)
   const [accels,        setAccels]        = useState<Accel[]>([])
