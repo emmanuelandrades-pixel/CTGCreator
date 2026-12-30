@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
-import { ArrowLeft, FolderOpen, Maximize, MonitorUp, Pause, Play, RotateCcw } from 'lucide-react'
+import { ArrowLeft, Download, FolderOpen, Maximize, MonitorUp, Pause, Play, RotateCcw } from 'lucide-react'
 
 // ── Tema de interfaz (claro «gris suave» / oscuro) ────────
 // Independiente del estilo del trazado (papel/pantalla). Mantiene la paleta
@@ -1832,12 +1832,30 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   })
 }
 
-async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> {
-  const { duration } = config
+// Lo que se imprime: `length` cm de papel y los puntos de ambas curvas (x en px desde el inicio del papel).
+interface ExportTrace {
+  length: number; cmPerMin: number
+  count: number; x: (i: number) => number; end: number // fin del trazo, en px
+  fhr: (i: number) => number | null; toco: (i: number) => { v: number; lost: boolean }
+}
+function caseTrace(config: CTGConfig): ExportTrace {
+  const fhrAt = fhrSampler(config), tocoAt = tocoSampler(config)
+  const count = Math.round(config.duration * EXPORT_PX_CM), min = (i: number) => i / EXPORT_PX_CM
+  return { length: config.duration, cmPerMin: 1, count, x: i => i, end: count, fhr: i => fhrAt(min(i), min(i) * 60), toco: i => tocoAt(min(i), min(i) * 60) }
+}
+// Lo ocurrido en la simulación en vivo, con todos sus valores.
+function liveTrace(samples: LiveSample[], cmPerMin: number): ExportTrace {
+  const pxPerSample = cmPerMin * EXPORT_PX_CM / 60 / LIVE_HZ, end = (samples.length - 1) * pxPerSample
+  return {
+    length: Math.max(8, Math.ceil(end / EXPORT_PX_CM)), cmPerMin, count: samples.length, x: i => i * pxPerSample, end, // al menos 8 cm, para que quepan la velocidad y el logo
+    fhr: i => samples[i].fhr, toco: i => ({ v: samples[i].toco, lost: samples[i].tocoLost }),
+  }
+}
+async function buildExportCanvas(trace: ExportTrace): Promise<HTMLCanvasElement> {
+  const { length, cmPerMin } = trace
   const th = theme(true) // siempre estilo papel: pensado para imprimir
 
   const pxCm = EXPORT_PX_CM
-  const pxPerMin = pxCm // velocidad real del papel: 1 cm/min
   const fhrH  = Math.round(EXPORT_FHR_CM  * pxCm)
   const midH  = Math.round(EXPORT_MID_CM  * pxCm)
   const tocoH = Math.round(EXPORT_TOCO_CM * pxCm)
@@ -1853,7 +1871,7 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
   const tocoBottom = tocoTop + tocoH
   const canvasH    = tocoBottom + marginBottom
 
-  const contentW = Math.round(duration * pxPerMin)
+  const contentW = Math.round(length * pxCm)
   const W = axisW + contentW
 
   const canvas = document.createElement('canvas')
@@ -1882,11 +1900,11 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
     const y = tocoToPxL(p)
     ctx.beginPath(); ctx.moveTo(axisW, y); ctx.lineTo(gridEndX, y); ctx.stroke()
   })
-  // Verticales: finas cada 0.5 min, oscuras cada 3 min — SOLO en las bandas
+  // Verticales: finas cada 0.5 cm, oscuras cada 3 cm — SOLO en las bandas
   // FCF y TOCO, sin cruzar la banda intermedia (para que sus bordes se vean
   // limpios y el inicio/fin de cada banda sea identificable)
-  for (let half = 0; half <= duration * 2; half++) {
-    const x = axisW + (half / 2) * pxPerMin
+  for (let half = 0; half <= length * 2; half++) {
+    const x = axisW + (half / 2) * pxCm
     const major = half % 6 === 0
     ctx.strokeStyle = major ? th.vMajor : th.vMinor
     ctx.lineWidth = major ? 1.6 : 0.7
@@ -1906,10 +1924,10 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
   ctx.font = 'bold 9px system-ui'
   ctx.fillText('mmHg', axisW - 6, tocoBottom - 4)
 
-  // Escala FCF reimpresa cada 10 min
+  // Escala FCF reimpresa cada 10 cm
   ctx.font = '10px system-ui'; ctx.textAlign = 'right'
-  for (let m = 10; m <= duration; m += 10) {
-    const xr = axisW + m * pxPerMin
+  for (let cm = 10; cm <= length; cm += 10) {
+    const xr = axisW + cm * pxCm
     ;[240, 210, 180, 150, 120, 90, 60, 30].forEach(fhr => {
       const y = fhrToPxL(fhr)
       ctx.fillStyle = th.fhrLabelBox
@@ -1918,11 +1936,11 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
       ctx.fillText(String(fhr), xr - 4, y + 3.5)
     })
   }
-  // Escala TOCO reimpresa cada 5 min, alternando mmHg/kPa
+  // Escala TOCO reimpresa cada 5 cm, alternando mmHg/kPa
   ctx.font = '9px system-ui'; ctx.textAlign = 'right'
-  for (let m = 5; m <= duration; m += 5) {
-    const xr = axisW + m * pxPerMin
-    const isKpa = (m / 5) % 2 === 1
+  for (let cm = 5; cm <= length; cm += 5) {
+    const xr = axisW + cm * pxCm
+    const isKpa = (cm / 5) % 2 === 1
     const ticks = isKpa ? [2, 4, 6, 8, 10, 12] : [25, 50, 75, 100]
     const unit  = isKpa ? 'kPa' : 'mmHg'
     ticks.forEach(v => {
@@ -1939,8 +1957,8 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
   }
 
   // Geometría del bloque de marca (logo + crédito), centrado entre los
-  // minutos 3 y 6 del trazado (min 4.5), con protección para no desbordar
-  // si la duración es muy corta. Se calcula antes del bucle de "1 cm/min"
+  // cm 3 y 6 del papel (cm 4.5), con protección para no desbordar
+  // si la duración es muy corta. Se calcula antes del bucle de la velocidad
   // para saber con cuál repetición podría chocar.
   ctx.font = 'bold 7px system-ui'
   const brandLine1 = 'Generado con'
@@ -1949,24 +1967,24 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
   const logoSize   = Math.min(midH - 10, 18)
   const brandGap = 4, brandPad = 6
   const blockW = logoSize + brandGap + brandTextW
-  const brandCenter = axisW + 4.5 * pxPerMin
+  const brandCenter = axisW + 4.5 * pxCm
   const logoX = Math.max(axisW + 4, Math.min(brandCenter - blockW / 2, gridEndX - blockW - 4))
   const brandTextX = logoX + logoSize + brandGap
   const logoY = midTop + (midH - logoSize) / 2
 
-  // Banda intermedia (1 cm): velocidad de registro, "1 cm/min" cada 20 min
+  // Banda intermedia (1 cm): velocidad de registro cada 20 cm
   // (fuente ~30% más chica que la primera versión, para que quepa cómoda)
   ctx.textAlign = 'center'
   ctx.font = 'bold 11px system-ui'; ctx.fillStyle = th.timeLabel
-  for (let m = 0; m <= duration; m += 20) {
-    const xr = axisW + m * pxPerMin + (m === 0 ? pxCm * 0.9 : 0)
+  for (let cm = 0; cm <= length; cm += 20) {
+    const xr = axisW + cm * pxCm + (cm === 0 ? pxCm * 0.9 : 0)
     if (xr > logoX - 10 && xr < logoX + blockW + 10) continue // evita chocar con el bloque de marca
-    ctx.fillText('1 cm/min', xr, midTop + midH * 0.63)
+    ctx.fillText(`${cmPerMin} cm/min`, xr, midTop + midH * 0.63)
   }
 
   // Etiquetas de minuto (debajo de la banda TOCO)
   ctx.fillStyle = th.timeLabel; ctx.font = '10px system-ui'; ctx.textAlign = 'center'
-  for (let m = 3; m <= duration; m += 3) ctx.fillText(m + "'", axisW + m * pxPerMin, canvasH - marginBottom * 0.25)
+  for (let cm = 3; cm <= length; cm += 3) ctx.fillText(cm / cmPerMin + "'", axisW + cm * pxCm, canvasH - marginBottom * 0.25)
 
   // Logo + crédito, dentro del ancho del trazado
   try {
@@ -1982,18 +2000,17 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
   }
 
   // TOCO (curva)
-  const tocoAt = tocoSampler(config)
   const tocoPath: { v: number; lost: boolean }[] = []
-  for (let px = 0; px < contentW; px++) tocoPath.push(tocoAt(px / pxPerMin, px / pxPerMin * 60))
+  for (let i = 0; i < trace.count; i++) tocoPath.push(trace.toco(i))
   ctx.fillStyle = th.tocoFill
   ctx.beginPath()
-  tocoPath.forEach((p, i) => { const x = axisW + i, y = tocoToPxL(p.v); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y) })
-  ctx.lineTo(gridEndX, tocoBottom); ctx.lineTo(axisW, tocoBottom); ctx.closePath(); ctx.fill()
+  tocoPath.forEach((p, i) => { const x = axisW + trace.x(i), y = tocoToPxL(p.v); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y) })
+  ctx.lineTo(axisW + trace.end, tocoBottom); ctx.lineTo(axisW, tocoBottom); ctx.closePath(); ctx.fill()
   ctx.strokeStyle = th.toco; ctx.lineWidth = 1.5
   ctx.beginPath()
   let tocoPenDown = false
   tocoPath.forEach((p, i) => {
-    const x = axisW + i
+    const x = axisW + trace.x(i)
     if (p.lost) { tocoPenDown = false; return }
     const y = tocoToPxL(p.v)
     if (!tocoPenDown) { ctx.moveTo(x, y); tocoPenDown = true } else ctx.lineTo(x, y)
@@ -2004,13 +2021,11 @@ async function buildExportCanvas(config: CTGConfig): Promise<HTMLCanvasElement> 
   ctx.strokeStyle = th.fhr; ctx.lineWidth = th.fhrLineWidth
   ctx.shadowColor = th.fhrGlow; ctx.shadowBlur = th.fhrGlowBlur
   ctx.beginPath()
-  const fhrAt = fhrSampler(config)
   let penDown = false
-  for (let px = 0; px < contentW; px++) {
-    const t = px / pxPerMin
-    const fhr = fhrAt(t, t * 60)
+  for (let i = 0; i < trace.count; i++) {
+    const fhr = trace.fhr(i)
     if (fhr === null) { penDown = false; continue }
-    const x = axisW + px
+    const x = axisW + trace.x(i)
     const y = fhrToPxL(clamp(fhr, FHR_MIN, FHR_MAX))
     if (!penDown) { ctx.moveTo(x, y); penDown = true }
     else ctx.lineTo(x, y)
@@ -2052,6 +2067,18 @@ function addPhysChunk(pngBytes: Uint8Array, dpi: number): Uint8Array {
   out.set(chunk, insertAt)
   out.set(pngBytes.subarray(insertAt), insertAt + chunk.length)
   return out
+}
+
+function downloadPNG(canvas: HTMLCanvasElement, name: string) {
+  canvas.toBlob(blob => {
+    if (!blob) return
+    blob.arrayBuffer().then(buf => {
+      const withDpi = addPhysChunk(new Uint8Array(buf), EXPORT_DPI)
+      const finalBlob = new Blob([withDpi], { type: 'image/png' })
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(finalBlob); a.download = caseFileName(name, 'png'); a.click()
+    })
+  }, 'image/png')
 }
 
 // ── Slider ────────────────────────────────────────────────
@@ -3016,6 +3043,9 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
     }, 40)
   }, [running, rate])
 
+  const exportLive = async () =>
+    downloadPNG(await buildExportCanvas(liveTrace(sim.samples.slice(), cmPerMin)), `${scenario.name || 'simulacion'} - en vivo ${clockText(sim.clock).replace(/:/g, '.')}`)
+
   const mayDiscard = (question: string) => sim.clock < 60 || window.confirm(question)
   const restart = (next: Scenario) => {
     setRunning(false)
@@ -3027,7 +3057,7 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
     file.text().then(text => {
       const parsed = parseCaseFile(text)
       if (parsed.ok === false) { window.alert(`No se pudo cargar "${file.name}".\n\n${parsed.error}`); return }
-      if (!mayDiscard('Se va a borrar lo ocurrido en esta simulación. ¿Cargar el nuevo escenario?')) return
+      if (!mayDiscard('Se va a borrar lo ocurrido en esta simulación (puedes guardarlo antes con «Exportar PNG»). ¿Cargar el nuevo escenario?')) return
       const { name, ...c } = parsed.data
       restart({ name: name || file.name.replace(/\.json$/i, ''), config: { ...c, paper, activeSegTime: 0, activeTocoSegTime: 0 } })
     })
@@ -3037,14 +3067,14 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
   const caseOver = sim.clock >= duration * 60
   const status = caseOver ? 'Caso terminado: sigue con los últimos valores'
     : running ? 'En curso' : sim.clock > 0 ? 'En pausa' : 'Listo para iniciar'
-  const secondary = 'inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors'
+  const secondary = 'disabled:opacity-50 inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors'
   const secondaryStyle = { borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col" role="dialog" aria-label="Simulación en vivo" style={{ background: U.appBg }}>
       <div className="px-4 py-2.5 border-b flex items-center gap-5 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
         <button className={secondary} style={secondaryStyle}
-          onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido en esta simulación. ¿Volver al editor?')) onExit() }}>
+          onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido en esta simulación (puedes guardarlo antes con «Exportar PNG»). ¿Volver al editor?')) onExit() }}>
           <ArrowLeft size={14} /> Volver al editor
         </button>
         <div className="min-w-0">
@@ -3082,7 +3112,7 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
             {running ? <><Pause size={14} /> Pausar</> : <><Play size={14} /> {sim.clock > 0 ? 'Continuar' : 'Iniciar'}</>}
           </button>
           <button className={secondary} style={secondaryStyle}
-            onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido, incluidos tus cambios. ¿Reiniciar el caso desde el minuto 0?')) restart(scenario) }}>
+            onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido, incluidos tus cambios (puedes guardarlo antes con «Exportar PNG»). ¿Reiniciar el caso desde el minuto 0?')) restart(scenario) }}>
             <RotateCcw size={14} /> Reiniciar
           </button>
         </div>
@@ -3095,7 +3125,10 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
             if (file) loadScenario(file)
           }}
         />
-        <button className={`${secondary} ml-auto`} style={secondaryStyle} onClick={() => fileRef.current?.click()}>
+        <button className={`${secondary} ml-auto`} style={secondaryStyle} disabled={sim.clock === 0} title={`Descarga todo lo ocurrido hasta ahora, a ${cmPerMin} cm/min`} onClick={exportLive}>
+          <Download size={14} /> Exportar PNG
+        </button>
+        <button className={secondary} style={secondaryStyle} onClick={() => fileRef.current?.click()}>
           <FolderOpen size={14} /> Cargar escenario
         </button>
         <button className={secondary} style={secondaryStyle} onClick={openStudents}>
@@ -3460,21 +3493,12 @@ function Editor() {
   const exportPNG = async () => {
     const name = askCaseName()
     if (name === null) return
-    const exportCanvas = await buildExportCanvas({
+    downloadPNG(await buildExportCanvas(caseTrace({
       segments, accels, duration, decels, contractions,
       activeSegTime: 0, paper: true,
       tocoSegments, activeTocoSegTime: 0,
       engine, seed, cycling,
-    })
-    exportCanvas.toBlob(blob => {
-      if (!blob) return
-      blob.arrayBuffer().then(buf => {
-        const withDpi = addPhysChunk(new Uint8Array(buf), EXPORT_DPI)
-        const finalBlob = new Blob([withDpi], { type: 'image/png' })
-        const a = document.createElement('a')
-        a.href = URL.createObjectURL(finalBlob); a.download = caseFileName(name, 'png'); a.click()
-      })
-    }, 'image/png')
+    })), name)
   }
 
   return (
