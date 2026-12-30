@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
 import {
   ArrowLeft, Check, ChevronDown, Copy, Download, FolderOpen, LogOut, Maximize, MonitorUp, Moon, Pause, Play, Plus, RefreshCw, RotateCcw,
   SkipForward, SlidersHorizontal, SquarePen, Sun, TriangleAlert, Wifi, WifiOff, X, type LucideIcon,
@@ -2671,14 +2671,11 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 }
 
 // Marca: el logo y el nombre, siempre juntos y siempre iguales.
-function Brand({ size, color, children }: { size: number; color: string; children?: React.ReactNode }) {
+function Brand({ size, color }: { size: number; color: string }) {
   return (
     <span className="flex items-center" style={{ gap: size * 0.26, color }}>
       <img src="/logo.svg" alt="" width={size} height={size} className="shrink-0" />
-      <span>
-        <span className="brand block leading-tight" style={{ fontSize: Math.max(17, size * 0.42) }}>CTG Creator</span>
-        {children}
-      </span>
+      <span className="brand leading-tight" style={{ fontSize: Math.max(17, size * 0.42) }}>CTG Creator</span>
     </span>
   )
 }
@@ -2888,70 +2885,313 @@ function YAxis({ paper }: { paper: boolean }) {
   )
 }
 
-// ── Bienvenida: punto de entrada al abrir la app ───────────
-function WelcomeScreen({ onAssisted, onBlank, onImport }: {
+// ── Portada: la cinta de papel ────────────────────────────
+// Caso de ejemplo impreso en la cinta. Lo dibuja el mismo motor de la app, y da la vuelta sin que se note la unión.
+const RIBBON_MIN = 17
+const RIBBON_CASE: CTGConfig = {
+  engine: 2, seed: 11, duration: 18, paper: true, cycling: null, activeSegTime: 0, activeTocoSegTime: 0,
+  segments: [{ id: 0, time: 0, baseline: 142, varAmp: 15, stv: 0.35, artifact: 0 }],
+  tocoSegments: [{ id: 0, time: 0, tone: 10, noise: 14, artifact: 0 }],
+  accels: [
+    { time: 0.9, amplitude: 24, duration: 35, shape: 'natural', variant: 0 },
+    { time: 5.6, amplitude: 22, duration: 32, shape: 'natural', variant: 1 },
+    { time: 11.4, amplitude: 26, duration: 40, shape: 'natural', variant: 2 },
+  ],
+  decels: [
+    { type: 'variableShoulders', time: 3.2, depth: 52, duration: 50, preShoulder: 16, postShoulder: 14 },
+    { type: 'late', time: 8.3, depth: 36, duration: 90, variant: 1, shape: 'natural' },
+    { type: 'variable', time: 13.6, depth: 55, duration: 48, shape: 'over' },
+  ],
+  contractions: [
+    { time: 3.6, duration: 0.62, amplitude: 72, shape: 'natural' },
+    { time: 8.4, duration: 0.7, amplitude: 80, shape: 'natural' },
+    { time: 13.9, duration: 0.6, amplitude: 66, shape: 'natural' },
+  ],
+}
+
+// El papel impreso, estirado: es la imagen que recubre la cinta.
+function ribbonPaper() {
+  const W = 4096, H = 512, perMin = W / RIBBON_MIN, seconds = RIBBON_MIN * 60, blend = 40
+  const fhrAt = fhrSampler(RIBBON_CASE), tocoAt = tocoSampler(RIBBON_CASE)
+  const looped = (at: (x: number) => number) => Array.from({ length: seconds }, (_, x) =>
+    x < blend ? at(seconds + x) * (1 - x / blend) + at(x) * (x / blend) : at(x))
+  const fhr = looped(x => fhrAt(x / 60, x) ?? 142), toco = looped(x => tocoAt(x / 60, x).v)
+  const yFhr = (v: number) => 18 + (200 - v) / 130 * 300, yToco = (v: number) => 490 - v / 100 * 140
+
+  const canvas = document.createElement('canvas')
+  canvas.width = W; canvas.height = H
+  const g = canvas.getContext('2d')!
+  const line = (alpha: number, x: number, y: number, w: number, h: number) => { g.fillStyle = `rgba(40,86,120,${alpha})`; g.fillRect(x, y, w, h) }
+  g.fillStyle = '#f4f8fb'; g.fillRect(0, 0, W, H)
+  for (let i = 0; i <= RIBBON_MIN * 2; i++) line(i % 2 ? 0.10 : 0.26, i * perMin / 2 - 1, 0, i % 2 ? 1.5 : 2, H)
+  for (let v = 80; v <= 200; v += 10) line(v % 30 ? 0.09 : 0.22, 0, yFhr(v), W, 1.6)
+  for (let v = 0; v <= 100; v += 25) line(0.13, 0, yToco(v), W, 1.5)
+  g.fillStyle = '#17335b'; g.fillRect(0, 334, W, 3)
+  const trace = (values: number[], y: (v: number) => number) => {
+    g.beginPath()
+    for (let i = -20; i <= seconds + 20; i++) g.lineTo(i / 60 * perMin, y(values[(i + seconds) % seconds]))
+  }
+  g.lineJoin = 'round'
+  trace(toco, yToco); g.lineTo(W + 100, yToco(0)); g.lineTo(-100, yToco(0)); g.closePath()
+  g.fillStyle = 'rgba(245,170,62,0.72)'; g.fill()
+  trace(toco, yToco); g.strokeStyle = '#d98c24'; g.lineWidth = 6; g.stroke()
+  trace(fhr, yFhr); g.strokeStyle = '#0f9fba'; g.lineWidth = 7; g.stroke()
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, 5); g.fillRect(0, H - 5, W, 5)
+  return canvas
+}
+
+// Recorrido de la cinta en el espacio: por dónde pasa su centro y hacia dónde queda su borde superior.
+const RIBBON_PATH = [[-13, -5.2, 5.2], [-7, -3.9, 4.2], [-1.4, -2.5, 3.2], [4, -0.6, 1.9], [7.4, 1.3, -1.2], [5.6, 2.9, -5], [-0.6, 4, -8], [-9, 5, -11], [-20, 6, -14]]
+const RIBBON_UP = [[-0.2, 1, -0.15], [-0.22, 1, -0.1], [-0.25, 1, 0], [-0.25, 1, 0.05], [-0.05, 1, 0.1], [0.12, 1, 0.15], [0.1, 1, 0.1], [0.1, 1, 0], [0.1, 1, 0]]
+const RIBBON_WIDTH = 2.5, RIBBON_EYE = 15 // ancho del papel y distancia desde donde se mira
+
+ribbonMesh.once = undefined as ReturnType<typeof ribbonMesh> | undefined
+function ribbonMesh(): { vertices: Float32Array; faces: Uint16Array } {
+  const N = 420, M = 8
+  const curve = (points: number[][], t: number) => { // Catmull-Rom
+    const last = points.length - 1, i = Math.min(last - 1, Math.floor(t * last)), u = t * last - i
+    const a = points[Math.max(0, i - 1)], b = points[i], c = points[i + 1], d = points[Math.min(last, i + 2)]
+    return b.map((_, k) => 0.5 * (2 * b[k] + (c[k] - a[k]) * u + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * u * u + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * u * u * u))
+  }
+  const sub = (a: number[], b: number[]) => a.map((v, i) => v - b[i])
+  const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+  const unit = (a: number[]) => { const l = Math.hypot(...a); return a.map(v => v / l) }
+  const center = Array.from({ length: N + 1 }, (_, i) => curve(RIBBON_PATH, i / N))
+  const length = [0]
+  for (let i = 1; i <= N; i++) length.push(length[i - 1] + Math.hypot(...sub(center[i], center[i - 1])))
+  const vertices: number[] = [], faces: number[] = []
+  for (let i = 0; i <= N; i++) {
+    const along = unit(sub(center[Math.min(N, i + 1)], center[Math.max(0, i - 1)]))
+    const lean = curve(RIBBON_UP, i / N), up = unit(sub(lean, along.map(v => v * dot(lean, along))))
+    const face = unit([along[1] * up[2] - along[2] * up[1], along[2] * up[0] - along[0] * up[2], along[0] * up[1] - along[1] * up[0]])
+    for (let j = 0; j <= M; j++) {
+      const v = j / M - 0.5, bulge = 0.1 * RIBBON_WIDTH * (v * v - 0.08) // el papel se curva apenas a lo ancho
+      vertices.push(...center[i].map((q, k) => q + up[k] * RIBBON_WIDTH * v + face[k] * bulge), ...unit(face.map((q, k) => q - up[k] * 0.35 * v)),
+        length[i], j / M, length[i] / length[length.length - 1])
+    }
+  }
+  for (let i = N - 1; i >= 0; i--) for (let j = 0; j < M; j++) { // de atrás hacia adelante, para que lo cercano tape a lo lejano
+    const a = i * (M + 1) + j, b = a + M + 1
+    faces.push(a, b, a + 1, b, b + 1, a + 1)
+  }
+  return { vertices: new Float32Array(vertices), faces: new Uint16Array(faces) }
+}
+
+// Cómo se mira la cinta: en pantallas verticales, más de cerca y corrida a la derecha. `drop` es cuánto baja (1 = media pantalla).
+const ribbonView = (w: number, h: number) => w < h
+  ? { zoom: 1 / Math.tan(17 * Math.PI / 180), right: 0.35, drop: 0.1 }
+  : { zoom: 1 / Math.tan(15 * Math.PI / 180), right: 0, drop: 0.03 }
+
+// Cuánto debe bajar la cinta para que su borde superior no toque ningún texto de la columna.
+function ribbonDrop(column: Element, w: number, h: number) {
+  const { zoom, right, drop } = ribbonView(w, h), gap = Math.max(18, h * 0.03)
+  const edge: { x: number; y: number }[] = [] // borde superior del tramo cercano, de izquierda a derecha
+  const { vertices } = ribbonMesh.once ??= ribbonMesh()
+  for (let i = 8 * 9; i < vertices.length; i += 9 * 9) {
+    const away = RIBBON_EYE - vertices[i + 2], x = (zoom * h / w * vertices[i] / away + right + 1) / 2 * w
+    if (edge.length && x < edge[edge.length - 1].x) break // aquí la cinta da la vuelta
+    edge.push({ x, y: zoom * vertices[i + 1] / away })
+  }
+  const boxes = [...column.querySelectorAll('input, .cover-go')].map(el => el.getBoundingClientRect())
+  const texts = document.createTreeWalker(column, NodeFilter.SHOW_TEXT), range = document.createRange()
+  while (texts.nextNode()) { range.selectNodeContents(texts.currentNode); boxes.push(...range.getClientRects()) }
+  return boxes.reduce((most, box) => {
+    const over = edge.find(q => q.x >= box.right)
+    return over ? Math.max(most, 2 * (box.bottom + gap) / h - 1 + over.y) : most
+  }, drop)
+}
+
+const RIBBON_VERTEX = `attribute vec3 p, n, q; uniform mat4 m; varying vec3 P, N, Q;
+void main() { P = p; N = n; Q = q; gl_Position = m * vec4(p, 1.); }`
+const RIBBON_FRAGMENT = `#extension GL_OES_standard_derivatives : enable
+precision highp float;
+varying vec3 P, N, Q; // punto, orientación y (largo, ancho, avance de 0 a 1)
+uniform sampler2D paper; uniform float offset, perUnit, shown, back; uniform vec3 eye;
+void main() {
+  vec3 view = normalize(eye - P), n = normalize(N);
+  bool front = dot(n, view) > 0.;
+  if (!front) n = -n;
+  vec3 print = texture2D(paper, vec2(Q.x * perUnit + offset, 1. - Q.y)).rgb;
+  vec3 color = front ? print : mix(vec3(.888, .904, .916), print, .10); // el reverso deja ver apenas lo impreso
+  vec3 sun = normalize(vec3(-.45, .55, 1.));
+  vec3 light = vec3(.20, .29, .42) * (.725 + .275 * dot(n, sun)) + vec3(1.04, .99, .92) * pow(max(dot(n, sun), 0.), 1.2) * .93;
+  if (!front) light *= vec3(.27, .46, .60);
+  color = color * light + pow(max(dot(reflect(-sun, n), view), 0.), 26.) * .10;
+  float haze = smoothstep(-3.5, -11., P.z), soft = fwidth(Q.y) * 1.2;
+  color = mix(color, vec3(.07, .15, .28), haze * .5);
+  float alpha = smoothstep(0., soft, Q.y) * smoothstep(0., soft, 1. - Q.y) * (1. - haze);
+  alpha *= smoothstep(0., fwidth(Q.z) * 1.5, Q.z - 1. + shown); // el papel sale desde el fondo
+  if (!front) alpha *= back;
+  float grain = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) / 255. * step(.004, alpha); // evita franjas en el degradado
+  gl_FragColor = vec4(pow(min(color, vec3(1.)), vec3(.92)) * alpha + grain, alpha + grain);
+}`
+
+const RIBBON_ENTER = 1500 // ms que tarda el papel en salir
+interface RibbonScene { canvas: HTMLCanvasElement; draw: (elapsed: number, drop: number) => void; born: number; dispose: () => void }
+
+// null si el equipo no puede dibujar en 3D: en ese caso se muestra la imagen fija.
+function makeRibbon(): RibbonScene | null {
+  const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl', { antialias: true, alpha: true })
+  if (!gl) return null
+  gl.getExtension('OES_standard_derivatives')
+  const program = gl.createProgram()!
+  for (const [type, source] of [[gl.VERTEX_SHADER, RIBBON_VERTEX], [gl.FRAGMENT_SHADER, RIBBON_FRAGMENT]] as const) {
+    const shader = gl.createShader(type)!
+    gl.shaderSource(shader, source); gl.compileShader(shader); gl.attachShader(program, shader)
+  }
+  gl.linkProgram(program)
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null
+  gl.useProgram(program)
+
+  const { vertices, faces } = ribbonMesh.once ??= ribbonMesh()
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW)
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, faces, gl.STATIC_DRAW)
+  for (const [i, name] of ['p', 'n', 'q'].entries()) {
+    const at = gl.getAttribLocation(program, name)
+    gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 3, gl.FLOAT, false, 36, i * 12)
+  }
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ribbonPaper())
+  gl.generateMipmap(gl.TEXTURE_2D)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  const sharp = gl.getExtension('EXT_texture_filter_anisotropic')
+  if (sharp) gl.texParameterf(gl.TEXTURE_2D, sharp.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(sharp.MAX_TEXTURE_MAX_ANISOTROPY_EXT)))
+  const at = (name: string) => gl.getUniformLocation(program, name)
+  const uMatrix = at('m'), uOffset = at('offset'), uShown = at('shown'), uBack = at('back')
+  gl.uniform3f(at('eye'), 0, 0, RIBBON_EYE)
+  gl.uniform1f(at('perUnit'), 1 / (1.5 * RIBBON_MIN))
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+
+  const draw = (elapsed: number, drop: number) => {
+    const w = canvas.clientWidth, h = canvas.clientHeight, scale = Math.min(2, devicePixelRatio), W = Math.round(w * scale), H = Math.round(h * scale)
+    if (!W || !H) return
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H }
+    gl.viewport(0, 0, W, H)
+    const { zoom, right } = ribbonView(w, h), near = 0.1, far = 100, depth = (far + near) / (near - far)
+    gl.uniformMatrix4fv(uMatrix, false, [zoom * h / w, 0, 0, 0, 0, zoom, 0, 0, -right, drop, depth, -1,
+      right * RIBBON_EYE, -drop * RIBBON_EYE, 2 * near * far / (near - far) - depth * RIBBON_EYE, RIBBON_EYE])
+    gl.uniform1f(uBack, w < h ? 0 : 1) // en vertical no se ve el reverso: quedaría detrás del título
+    gl.uniform1f(uOffset, 0.1 + elapsed / 1000 * 0.0045)
+    gl.uniform1f(uShown, 1 - 0.7 * (1 - Math.min(1, elapsed / RIBBON_ENTER)) ** 3)
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.drawElements(gl.TRIANGLES, faces.length, gl.UNSIGNED_SHORT, 0)
+  }
+  return { canvas, draw, born: performance.now(), dispose: () => gl.getExtension('WEBGL_lose_context')?.loseContext() }
+}
+
+// La cinta sigue su curso al pasar de la entrada a la bienvenida. Se libera al salir de la portada.
+let ribbonScene: RibbonScene | null = null, ribbonRelease = 0
+
+function Ribbon() {
+  const host = useRef<HTMLDivElement>(null)
+  const [still, setStill] = useState(false)
+  useLayoutEffect(() => {
+    window.clearTimeout(ribbonRelease)
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const box = host.current!, column = box.parentElement!.querySelector('.cover-column')!
+    let frame = 0, last = 0, late = 0, elapsed = 0, drop = 0, goal = 0, moving = false
+    let redraw = () => {}
+    const measure = () => { goal = ribbonDrop(column, box.clientWidth, box.clientHeight) }
+    const resize = new ResizeObserver(() => { measure(); if (!moving) { drop = goal; redraw() } })
+    const start = () => {
+      const scene = ribbonScene ??= makeRibbon()
+      measure(); drop = goal
+      if (!scene) {
+        redraw = () => box.style.setProperty('--drop', `${(drop - ribbonView(box.clientWidth, box.clientHeight).drop) * box.clientHeight / 2}px`)
+        setStill(true)
+      } else {
+        box.append(scene.canvas)
+        scene.canvas.addEventListener('webglcontextlost', () => { if (ribbonScene === scene) { ribbonScene = null; stop(); scene.canvas.remove(); start() } }, { once: true })
+        redraw = () => scene.draw(elapsed, drop)
+        const step = (now: number) => {
+          frame = requestAnimationFrame(step)
+          if (now - last < 30) return // 30 cuadros por segundo bastan y gastan menos batería
+          late = last && now - last > 70 ? late + 1 : Math.max(0, late - 1)
+          last = now; elapsed = now - scene.born; drop += (goal - drop) * 0.14
+          if (late > 10) settle() // equipo lento: la cinta queda quieta
+          else redraw()
+        }
+        const settle = () => { cancelAnimationFrame(frame); moving = false; elapsed = Math.max(elapsed, RIBBON_ENTER); drop = goal; redraw() }
+        if (calm) settle(); else { moving = true; elapsed = performance.now() - scene.born; redraw(); frame = requestAnimationFrame(step) }
+      }
+      resize.observe(box); resize.observe(column)
+    }
+    const stop = () => { cancelAnimationFrame(frame); moving = false; resize.disconnect() }
+    // La primera vez espera a que se vea el texto, que es lo que la persona necesita.
+    const wait = ribbonScene ? 0 : window.setTimeout(start, 30)
+    if (ribbonScene) start()
+    return () => {
+      window.clearTimeout(wait); stop()
+      ribbonScene?.canvas.remove()
+      ribbonRelease = window.setTimeout(() => { const scene = ribbonScene; ribbonScene = null; scene?.dispose() }, 1000)
+    }
+  }, [])
+  return (
+    <div ref={host} aria-hidden="true" className="cover-ribbon">
+      {still && <picture><source media="(orientation: portrait)" srcSet="/cinta-vertical.webp" /><img src="/cinta.webp" alt="" /></picture>}
+    </div>
+  )
+}
+
+// Una sola escena para entrar, retomar y empezar un caso: cambia la columna de texto, la cinta sigue.
+function Cover({ leaving = false, children }: { leaving?: boolean; children: React.ReactNode }) {
+  return (
+    <div className="cover" style={{ background: STAGE, opacity: leaving ? 0 : 1, pointerEvents: leaving ? 'none' : undefined }}>
+      <Ribbon />
+      <main className="cover-column">
+        <div className="cover-brand">
+          <img src="/logo.svg" alt="" />
+          <p><span className="brand">CTG Creator</span><small>Emmanuel Andrades, Universidad de Talca</small></p>
+        </div>
+        {children}
+      </main>
+      <p className="cover-credit">Emmanuel Andrades<br />Universidad de Talca</p>
+    </div>
+  )
+}
+
+function WelcomeContent({ onAssisted, onBlank, onImport }: {
   onAssisted: () => void; onBlank: () => void; onImport: () => void
 }) {
-  const U = useUI()
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onBlank() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onBlank])
-
-  const options = [
-    { icon: SlidersHorizontal, title: 'Crear desde una descripción', desc: 'Eliges basal, variabilidad, contracciones y tipo de desaceleración; el motor arma el trazado y después lo ajustas.', onClick: onAssisted, primary: true },
-    { icon: SquarePen, title: 'Empezar en blanco', desc: 'Abres un trazado normal vacío y agregas cada elemento a mano.', onClick: onBlank, primary: false },
-    { icon: FolderOpen, title: 'Importar un caso', desc: 'Cargas un archivo JSON exportado antes para seguir trabajándolo.', onClick: onImport, primary: false },
-  ]
-
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 40, display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: SCRIM, padding: 16 }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="welcome-title"
-        className="w-full rounded-2xl border shadow-2xl" style={{ maxWidth: 520, background: U.panelBg, borderColor: U.borderStrong, padding: 28 }}>
-        <h1 id="welcome-title" className="mb-3"><Brand size={46} color={U.headerText} /></h1>
-        <p className="text-lead mb-5" style={{ color: U.textMuted }}>
-          Crea trazados de cardiotocografía para docencia y simulación clínica. ¿Cómo quieres empezar?
-        </p>
-        <div className="flex flex-col gap-2.5">
-          {options.map(o => (
-            <button key={o.title} onClick={o.onClick}
-              className="flex items-start gap-3 text-left rounded-xl border px-4 py-3 transition-colors"
-              style={{ borderColor: o.primary ? U.accent : U.borderStrong, background: o.primary ? U.segActiveBg : U.cardBg }}>
-              <o.icon size={20} className="shrink-0 mt-0.5" style={{ color: U.accent }} />
-              <span>
-                <span className="title block text-lead" style={{ color: U.headerText }}>{o.title}</span>
-                <span className="block text-ui mt-0.5" style={{ color: U.textMuted }}>{o.desc}</span>
-              </span>
-            </button>
-          ))}
-        </div>
+    <>
+      <h1>¿Cómo quieres empezar?</h1>
+      <div className="cover-options">
+        {[
+          { icon: SlidersHorizontal, title: 'Crear desde una descripción', desc: 'Eliges los hallazgos y la app arma el trazado.', onClick: onAssisted },
+          { icon: SquarePen, title: 'Empezar en blanco', desc: 'Partes de un trazado normal y agregas cada elemento.', onClick: onBlank },
+          { icon: FolderOpen, title: 'Importar un caso', desc: 'Abres un archivo JSON que exportaste antes.', onClick: onImport },
+        ].map(o => (
+          <button key={o.title} onClick={o.onClick}>
+            <o.icon size="1.45em" />
+            <span><b>{o.title}</b>{o.desc}</span>
+          </button>
+        ))}
       </div>
-    </div>
+    </>
   )
 }
 
-// ── Portada al cargar: el logo y un trazado que se dibuja una vez ──
-function SplashScreen({ visible }: { visible: boolean }) {
+// Ofrece retomar una simulación que quedó a medias.
+function ResumeContent({ saved, onResume, onDiscard }: { saved: SavedLive; onResume: () => void; onDiscard: () => void }) {
   return (
-    <div className="flex flex-col items-center justify-center px-6 text-center"
-      style={{ position: 'fixed', inset: 0, zIndex: 50, background: STAGE, color: ON_STAGE.text,
-        opacity: visible ? 1 : 0, pointerEvents: visible ? 'auto' : 'none', transition: 'opacity 500ms ease' }}>
-      <style>{`
-        @keyframes splashDraw { to { stroke-dashoffset: 0 } }
-        .splash-trace { stroke-dasharray: 1; stroke-dashoffset: 1; animation: splashDraw 1.6s 0.2s cubic-bezier(.4,0,.2,1) forwards; }
-        @media (prefers-reduced-motion: reduce) { .splash-trace { animation: none; stroke-dashoffset: 0; } }
-      `}</style>
-      <img src="/logo.svg" alt="" width={132} height={132} />
-      <p className="brand" style={{ marginTop: 18, fontSize: 28 }}>CTG Creator</p>
-      <svg viewBox="0 0 400 60" width={260} height={40} aria-hidden="true" style={{ margin: '14px 0' }} fill="none" strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round">
-        <path d="M0,22 C40,18 60,26 100,21 C140,17 150,24 170,22 C195,22 205,46 228,46 S258,22 284,21 C320,17 350,26 400,21"
-          stroke="#6fd3e4" pathLength={1} className="splash-trace" />
-        <path d="M0,57 L120,57 C150,57 155,36 178,36 S208,57 236,57 L400,57" stroke="#f3b04c" pathLength={1} className="splash-trace" />
-      </svg>
-      <p className="text-lead" style={{ color: ON_STAGE.muted }}>Emmanuel Andrades<br />Universidad de Talca</p>
-    </div>
+    <>
+      <h1>Quedó una simulación sin terminar</h1>
+      <p className="cover-hint">
+        {saved.scenario.name || 'Caso sin nombre'}, detenida en {clockText(saved.sim.clock)}.
+        {saved.session && ` Al retomarla, los estudiantes siguen con el código ${spacedCode(saved.session.code)}.`}
+      </p>
+      <div className="cover-actions">
+        <button autoFocus onClick={onResume} className="cover-go">Retomar</button>
+        <button onClick={onDiscard} className="cover-link">Borrarla</button>
+      </div>
+    </>
   )
 }
 
@@ -3479,7 +3719,6 @@ const instructorToken = () => localStorage.getItem(INSTRUCTOR_KEY) ?? sessionSto
 const forgetInstructor = () => { localStorage.removeItem(INSTRUCTOR_KEY); sessionStorage.removeItem(INSTRUCTOR_KEY) }
 
 function StartScreen({ note, onStudent, onInstructor }: { note?: string; onStudent: (code: string) => void; onInstructor: () => void }) {
-  const U = uiThemeLight
   const [known, setKnown] = useState(() => !!instructorToken()) // ya entró con la clave en este computador
   const [role, setRole] = useState<'student' | 'instructor'>(known && !note ? 'instructor' : 'student')
   const [code, setCode] = useState('')
@@ -3506,79 +3745,44 @@ function StartScreen({ note, onStudent, onInstructor }: { note?: string; onStude
       onInstructor()
     } catch { setError('No se pudo conectar. Revisa la conexión a internet e inténtalo de nuevo.') } finally { setBusy(false) }
   }
-  const field = 'w-full rounded-lg border px-4'
-  const fieldStyle = { borderColor: U.inputBorder, background: U.inputBg, color: U.inputText }
+  const hint = role === 'student' ? 'Escribe el código que muestra tu instructor' : 'Escribe la clave de instructor'
+  const change = (next: typeof role) => { setRole(next); setError('') }
 
   return (
-    <div className="flex items-center justify-center p-4 overflow-y-auto" style={{ minHeight: '100dvh', background: STAGE }}>
-      <main className="w-full rounded-2xl border shadow-xl" style={{ maxWidth: 420, background: U.panelBg, borderColor: U.borderStrong, padding: 28 }}>
-        <h1 className="mb-6">
-          <Brand size={56} color={U.headerText}><span className="block text-ui font-normal" style={{ color: U.textMuted }}>Simulación de cardiotocografía</span></Brand>
-        </h1>
-        <div className="grid grid-cols-2 rounded-lg p-1 mb-5" role="group" aria-label="Entrar como" style={{ background: U.border }}>
-          {([['student', 'Estudiante'], ['instructor', 'Instructor']] as const).map(([value, label]) => (
-            <button key={value} type="button" aria-pressed={role === value} onClick={() => { setRole(value); setError('') }}
-              className="py-2.5 rounded-md text-lead font-semibold transition-colors"
-              style={role === value ? { background: U.cardBg, color: U.accentActive, boxShadow: '0 1px 3px rgba(18,40,74,0.25)' } : { color: U.textMuted }}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <form onSubmit={submit}>
-          {role === 'student' ? (
-            <label className="block">
-              <span className="block text-lead font-semibold mb-1.5" style={{ color: U.text }}>Código de la simulación</span>
-              <input autoFocus value={spacedCode(code).trim()} onChange={e => { setCode(cleanCode(e.target.value)); setError('') }}
-                inputMode="numeric" autoComplete="off" placeholder="000 000" aria-describedby="start-note"
-                className={`${field} py-3 text-3xl figure text-center tabular-nums`} style={{ ...fieldStyle, letterSpacing: '0.06em' }} />
-            </label>
-          ) : known ? (
-            <p className="text-lead" style={{ color: U.text }}>
-              Este computador ya tiene la clave.{' '}
-              <button type="button" className="underline font-semibold" style={{ color: U.accentActive }} onClick={() => { forgetInstructor(); setKnown(false) }}>Olvidarla</button>
-            </p>
-          ) : (
-            <>
-              <label className="block">
-                <span className="block text-lead font-semibold mb-1.5" style={{ color: U.text }}>Clave de instructor</span>
-                <input autoFocus type="password" autoComplete="current-password" value={key} onChange={e => { setKey(e.target.value); setError('') }}
-                  aria-describedby="start-note" className={`${field} py-3 text-base`} style={fieldStyle} />
-              </label>
-              <label className="flex items-center gap-2 mt-3 text-lead" style={{ color: U.text }}>
-                <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} style={{ width: 16, height: 16, accentColor: U.accent }} />
-                Recordar en este computador
-              </label>
-            </>
-          )}
-          <p id="start-note" role="alert" className="text-lead mt-3" style={{ color: U.warn, minHeight: 20 }}>{error}</p>
-          <button disabled={busy} className="w-full mt-2 py-3 rounded-lg text-lead font-semibold disabled:opacity-60" style={{ background: U.exportPrimaryBg, color: U.onPrimary }}>
-            {busy ? 'Entrando…' : role === 'student' ? 'Ver el trazado' : 'Entrar'}
-          </button>
-        </form>
-      </main>
-    </div>
-  )
-}
-
-// Ofrece retomar una simulación que quedó a medias.
-function ResumeDialog({ saved, onResume, onDiscard }: { saved: SavedLive; onResume: () => void; onDiscard: () => void }) {
-  const U = useUI()
-  return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 45, display: 'flex', alignItems: 'center', justifyContent: 'center', background: SCRIM, padding: 16 }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="resume-title" className="w-full rounded-2xl border shadow-2xl"
-        style={{ maxWidth: 460, background: U.panelBg, borderColor: U.borderStrong, padding: 28 }}>
-        <h2 id="resume-title" className="text-lg font-bold" style={{ color: U.headerText }}>Quedó una simulación sin terminar</h2>
-        <p className="text-lead mt-2" style={{ color: U.textMuted }}>
-          {saved.scenario.name || 'Caso sin nombre'}, detenida en {clockText(saved.sim.clock)}.
-          {saved.session && ` Al retomarla, los estudiantes siguen con el código ${spacedCode(saved.session.code)}.`}
+    <Cover>
+      <h1>Simulación cardiotocográfica en vivo</h1>
+      <form onSubmit={submit} noValidate>
+        <p id="start-note" aria-live="polite" className="cover-hint" style={error ? { color: uiThemeDark.warn } : undefined}>
+          {error || (role === 'instructor' && known ? (
+            <>Este computador ya tiene la clave. <button type="button" className="cover-link" onClick={() => { forgetInstructor(); setKnown(false) }}>Olvidarla</button></>
+          ) : hint)}
         </p>
-        <div className="flex gap-3 mt-6">
-          <button autoFocus onClick={onResume} className="flex-1 py-2.5 rounded-lg text-lead font-semibold" style={{ background: U.exportPrimaryBg, color: U.onPrimary }}>Retomar</button>
-          <button onClick={onDiscard} className="flex-1 py-2.5 rounded-lg border text-lead font-semibold"
-            style={{ borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }}>Borrarla</button>
+        {role === 'student' ? (
+          <div className="cover-code figure">
+            {Array.from({ length: 6 }, (_, i) => <span key={i} aria-hidden="true" data-now={i === Math.min(5, code.length) || undefined}>{code[i]}</span>)}
+            <input autoFocus aria-label="Código de la simulación" aria-describedby="start-note" value={code} inputMode="numeric" autoComplete="off"
+              onChange={e => { setCode(cleanCode(e.target.value)); setError('') }}
+              // Se escribe y se borra siempre al final: el cursor no se ve dentro de las casillas.
+              onSelect={e => { const f = e.currentTarget; if (f.selectionStart === f.selectionEnd && f.selectionEnd !== f.value.length) f.setSelectionRange(f.value.length, f.value.length) }} />
+          </div>
+        ) : !known && (
+          <>
+            <input autoFocus type="password" aria-label="Clave de instructor" aria-describedby="start-note" autoComplete="current-password" className="cover-key"
+              value={key} onChange={e => { setKey(e.target.value); setError('') }} />
+            <label className="cover-check">
+              <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />
+              Recordar en este computador
+            </label>
+          </>
+        )}
+        <div className="cover-actions">
+          <button disabled={busy} className="cover-go">{busy ? 'Entrando…' : role === 'student' ? 'Ver el trazado' : 'Entrar'}</button>
+          <button type="button" className="cover-link" onClick={() => change(role === 'student' ? 'instructor' : 'student')}>
+            {role === 'student' ? 'Entrar como instructor' : 'Entrar como estudiante'}
+          </button>
         </div>
-      </div>
-    </div>
+      </form>
+    </Cover>
   )
 }
 
@@ -3626,33 +3830,30 @@ function Editor() {
   const seed = seedForVersion(seedBase, version)
   const [assistedParams, setAssistedParams] = useState(ASSISTED_START)
   const [generated,     setGenerated]     = useState<{ params: AssistedParams; proposal: AssistedProposal } | null>(null)
-  const [showSplash,     setShowSplash]     = useState(true)
-  const [splashVisible,  setSplashVisible]  = useState(true)
-
-  useEffect(() => {
-    const fade    = setTimeout(() => setSplashVisible(false), 3500)
-    const unmount = setTimeout(() => setShowSplash(false), 4000)
-    return () => { clearTimeout(fade); clearTimeout(unmount) }
-  }, [])
-
   const U = darkUI ? uiThemeDark : uiThemeLight
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   const [caseName, setCaseName] = useState('')
-  const [showWelcome, setShowWelcome] = useState(true)
+  const [cover, setCover] = useState<'open' | 'leaving' | 'gone'>('open') // bienvenida, sobre el editor
+  const leaveCover = useCallback(() => {
+    setCover(c => c === 'open' ? 'leaving' : c)
+    window.setTimeout(() => setCover('gone'), 450)
+  }, [])
   const [live, setLive] = useState<Scenario | null>(null) // caso con que se abrió la simulación en vivo
   const [saved, setSaved] = useState<SavedLive | null>(null) // simulación que quedó a medias, si hay
   const [resume, setResume] = useState<SavedLive | null>(null) // la que se decidió retomar
+  const [checked, setChecked] = useState(false) // ya se sabe si quedó una a medias
   useEffect(() => {
-    navigator.locks?.query().then(({ held }) => { // si sigue abierta en otra pestaña, no quedó a medias
+    const locks = navigator.locks?.query().then(({ held }) => { // si sigue abierta en otra pestaña, no quedó a medias
       if (!held?.some(l => l.name === SAVED_KEY)) setSaved(loadSavedLive())
     })
+    Promise.resolve(locks).finally(() => setChecked(true))
   }, [])
   type ManualTab = 'trazado' | 'accels' | 'decels' | 'contracciones'
   const [lastManualTab, setLastManualTab] = useState<ManualTab>('trazado')
   useEffect(() => { if (sidebarTab !== 'asistido') setLastManualTab(sidebarTab) }, [sidebarTab])
-  const closeWelcomeBlank = useCallback(() => { setSidebarTab('trazado'); setShowWelcome(false) }, [])
+  const closeWelcomeBlank = useCallback(() => { setSidebarTab('trazado'); leaveCover() }, [leaveCover])
   const [selection, setSelection] = useState<Selection | null>(null)
   const [hover, setHover] = useState<{ x: number; y: number; text: string; onElement: boolean } | null>(null)
   const canvasScrollRef = useRef<HTMLDivElement>(null)
@@ -3887,7 +4088,7 @@ function Editor() {
       setSeedBase(c.seed); setVersion(1); setGenerated(null)
       setCaseName(c.name ?? file.name.replace(/\.json$/i, ''))
       setSelection(null); setOpenCards(FIRST_CARDS)
-      setShowWelcome(false)
+      leaveCover()
       setSidebarTab('trazado')
     })
   }
@@ -3906,23 +4107,24 @@ function Editor() {
   return (
     <UICtx.Provider value={U}>
     <style>{RANGE_CSS}</style>
-    {showSplash && <SplashScreen visible={splashVisible} />}
-    {showWelcome && !saved && (
-      <WelcomeScreen
-        onAssisted={() => { setSidebarTab('asistido'); setShowWelcome(false) }}
-        onBlank={closeWelcomeBlank}
-        onImport={() => importInputRef.current?.click()}
-      />
+    {cover !== 'gone' && (
+      <Cover leaving={cover === 'leaving'}>
+        {saved ? (
+          <ResumeContent saved={saved}
+            onResume={() => { setResume(saved); setLive(saved.scenario); setSaved(null); setCover('gone') }}
+            onDiscard={() => {
+              if (saved.session) callServer({ action: 'end', ...saved.session }).catch(() => {})
+              clearSavedLive(); setSaved(null)
+            }} />
+        ) : checked && (
+          <WelcomeContent
+            onAssisted={() => { setSidebarTab('asistido'); leaveCover() }}
+            onBlank={closeWelcomeBlank}
+            onImport={() => importInputRef.current?.click()} />
+        )}
+      </Cover>
     )}
     {live && <LiveScreen initial={live} resume={resume} onExit={() => { setLive(null); setResume(null) }} />}
-    {saved && !live && (
-      <ResumeDialog saved={saved}
-        onResume={() => { setResume(saved); setLive(saved.scenario); setSaved(null); setShowWelcome(false) }}
-        onDiscard={() => {
-          if (saved.session) callServer({ action: 'end', ...saved.session }).catch(() => {})
-          clearSavedLive(); setSaved(null)
-        }} />
-    )}
     <div className="flex h-screen overflow-hidden" style={{ background: STAGE }}>
 
       {/* ── SIDEBAR ── */}

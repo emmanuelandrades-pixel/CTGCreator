@@ -332,6 +332,8 @@ Reemplaza la paleta de la sección 8.
 - **Idea:** la cinta de papel del logo. El trazado es papel que sale del panel y descansa sobre un fondo azul profundo (`STAGE`).
 - **Color:** el celeste es solo de la FCF y el ámbar solo del TOCO. Botones, títulos y selección van en azul (`INK`) o blanco. El rojo es solo para avisos (`warn`). Los colores están en `uiThemeLight` y `uiThemeDark`; el tema oscuro cambia los paneles, no el fondo.
 - **Letra:** Archivo variable, alojada en `public/fonts`. Clases propias: `text-note` (13 px, la más chica), `text-ui`, `text-lead`, `brand`, `title`, `figure` (números).
+- **Portada:** `Cover` es una sola escena para entrar, retomar y empezar un caso; cambia la columna de texto y la cinta sigue. Sus estilos están en `src/index.css` (`.cover…`).
+- **Cinta:** `Ribbon` la dibuja en 3D con WebGL y el motor de la app (`RIBBON_CASE`). Baja sola para no tocar el texto (`ribbonDrop`). Se detiene en equipos lentos o con movimiento reducido; sin WebGL muestra `public/cinta.webp` o `cinta-vertical.webp`. Si cambia la cinta, hay que volver a generar esas imágenes.
 - **Íconos:** `lucide-react`; nada de emojis ni símbolos de texto como ícono.
 - **Logo:** `logo.svg` en la interfaz. `logo-icon.png` se conserva porque lo usa la exportación a PNG, que no debe cambiar.
 - **Intocable:** los colores y la letra dentro del papel (`theme()` y las funciones que dibujan), para que los casos guardados se vean igual.
