@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
-import { ArrowLeft, Download, FolderOpen, Maximize, MonitorUp, Pause, Play, RotateCcw } from 'lucide-react'
+import { ArrowLeft, Check, Copy, Download, FolderOpen, LogOut, Maximize, MonitorUp, Pause, Play, RotateCcw, SkipForward, Wifi } from 'lucide-react'
 
 // ── Tema de interfaz (claro «gris suave» / oscuro) ────────
 // Independiente del estilo del trazado (papel/pantalla). Mantiene la paleta
@@ -1721,7 +1721,11 @@ function livePlan(sim: LiveSim): { current: PlanItem[]; coming: PlanItem[] } {
 // Dibuja lo emitido en un lienzo de width × height px, con el punto actual siempre a la vista.
 // Solo necesita los valores y la velocidad del papel: no sabe nada del caso.
 const LIVE_HEAD = 0.9 // el papel empieza a correr cuando el trazo llega a esta parte del ancho
-function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: number, paper: boolean, width: number, height: number) {
+// Segundo en que empieza lo visible cuando se mira el presente.
+const liveStart = (count: number, cmPerMin: number, width: number, height: number) =>
+  Math.max(0, (count - 1) / LIVE_HZ - (width * CANVAS_H / height - AXIS_W) * LIVE_HEAD / (cmPerMin * PX_PER_MIN / 60))
+// `from` es el segundo donde empieza lo visible; sin él, se mira el presente.
+function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: number, paper: boolean, width: number, height: number, from: number | null = null) {
   const th = theme(paper), dpr = window.devicePixelRatio || 1, scale = height / CANVAS_H * dpr
   const w = Math.round(width * dpr), h = Math.round(height * dpr)
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
@@ -1732,7 +1736,7 @@ function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: nu
 
   const pxPerSample = cmPerMin * PX_PER_MIN / 60 / LIVE_HZ
   const last = samples.length - 1, head = last * pxPerSample
-  const x0 = Math.round(Math.max(0, head - room * LIVE_HEAD) * scale) / scale, x1 = x0 + room // en píxeles enteros, para que no tiemble
+  const x0 = Math.round((from === null ? Math.max(0, head - room * LIVE_HEAD) : from * LIVE_HZ * pxPerSample) * scale) / scale, x1 = x0 + room // en píxeles enteros, para que no tiemble
   ctx.save()
   ctx.beginPath(); ctx.rect(AXIS_W, 0, room, CANVAS_H); ctx.clip()
   ctx.translate(AXIS_W - x0, 0)
@@ -1783,19 +1787,100 @@ function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: nu
 }
 
 // ── Comunicación con la pantalla de estudiantes ───────────
-// Única pieza que sabe cómo viajan los datos: hoy, entre dos ventanas del mismo computador. Para hacerlo por
-// red basta con reemplazar openLink. Por aquí pasan solo los valores ya emitidos: nada del caso ni de lo que viene.
+// Dos caminos: openLink, entre dos ventanas del mismo computador; publishLive y watchLive, por internet y con un
+// código (el servidor está en api/live.ts). Por ambos pasan solo los valores ya emitidos: nada del caso ni de lo que viene.
 type LiveMessage =
   | { type: 'all'; samples: LiveSample[]; cmPerMin: number; paper: boolean } // todo lo emitido (al conectarse o partir de nuevo)
   | { type: 'more'; from: number; samples: LiveSample[] }                    // lo nuevo, desde la posición `from`
   | { type: 'speed'; cmPerMin: number }
   | { type: 'hello' }                                                        // la pantalla de estudiantes pide todo
+  | { type: 'status'; status: LinkStatus }                                   // cómo está la conexión (solo por internet)
+type LinkStatus = 'live' | 'lost' | 'over' | 'unknown' // conectado, sin señal, terminó, el código no existe
 interface LiveLink { send: (m: LiveMessage) => void; close: () => void }
 function openLink(room: string, onMessage: (m: LiveMessage) => void): LiveLink {
   const channel = new BroadcastChannel(`ctg-en-vivo-${room}`)
   channel.onmessage = ev => onMessage(ev.data)
   return { send: m => channel.postMessage(m), close: () => channel.close() }
 }
+
+interface LiveSession { code: string; owner: string } // simulación abierta en el servidor; `owner` permite escribir en ella
+const callServer = (body: object) => fetch('/api/live', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
+})
+const packSamples = (samples: LiveSample[]) => samples.flatMap(s => [s.fhr, s.toco, s.tocoLost ? 1 : 0])
+function unpackSamples(flat: (number | null)[]) {
+  const out: LiveSample[] = []
+  for (let i = 0; i < flat.length; i += 3) out.push({ fhr: flat[i], toco: flat[i + 1]!, tocoLost: flat[i + 2] === 1 })
+  return out
+}
+
+// Instructor: manda cada segundo lo que el servidor aún no tiene. Si se corta internet sigue intentando y se pone al día.
+type PublishStatus = 'sending' | 'lost' | 'over'
+function publishLive(session: LiveSession, now: () => { run: number; samples: LiveSample[]; cmPerMin: number; paper: boolean }, onStatus: (s: PublishStatus) => void) {
+  let run = -1, sent = 0, speed = 0, lastOk = -Infinity, busy = false, stopped = false
+  const push = async () => {
+    if (busy || stopped) return
+    const { samples, cmPerMin, paper, run: current } = now()
+    if (current !== run) { run = current; sent = 0 }
+    const fresh = samples.slice(sent, sent + 20_000)
+    if (!fresh.length && cmPerMin === speed && performance.now() - lastOk < 4000) return // en pausa, avisa cada 4 s que sigue ahí
+    busy = true
+    try {
+      const r = await callServer({ action: 'push', ...session, run: current, from: sent, samples: packSamples(fresh), cmPerMin, paper })
+      if (stopped) return
+      if (r.status === 410) { stop(); onStatus('over'); return }
+      if (!r.ok) throw new Error(String(r.status))
+      sent = (await r.json()).total
+      speed = cmPerMin; lastOk = performance.now()
+      onStatus('sending')
+    } catch {
+      if (!stopped && performance.now() - lastOk > 5000) onStatus('lost')
+    } finally { busy = false }
+  }
+  const stopTicker = startTicker(push, 1000)
+  const stop = () => { stopped = true; stopTicker() }
+  push()
+  return stop
+}
+
+// Estudiante: recibe lo nuevo cada segundo y lo entrega de a poco, para que el trazo avance parejo. Se conecta con `hello`.
+function watchLive(code: string, onMessage: (m: LiveMessage) => void): LiveLink {
+  let run = -1, have = 0, shown = 0, speed = 0, met = false // have = valores recibidos; shown = ya entregados a la pantalla
+  let queue: LiveSample[] = [], due = 0, heard = performance.now(), status: LinkStatus | null = null, source: EventSource | undefined
+  const tell = (next: LinkStatus) => { if (next !== status) { status = next; onMessage({ type: 'status', status: next }) } }
+  const restart = () => { run = -1; connect() }
+  const connect = () => {
+    source?.close()
+    heard = performance.now()
+    const mine = source = new EventSource(`/api/live?code=${code}&after=${run}:${have}`)
+    mine.addEventListener('live', ev => {
+      const m = JSON.parse((ev as MessageEvent).data)
+      heard = performance.now(); met = true
+      if (m.run !== run) { run = m.run; have = 0; shown = 0; queue = [] }
+      if (m.from !== have) { restart(); return } // se perdió algo: pide todo otra vez
+      const samples = unpackSamples(m.samples)
+      have += samples.length
+      if (!shown && samples.length) { shown = samples.length; speed = m.cmPerMin; onMessage({ type: 'all', samples, cmPerMin: speed, paper: m.paper }) }
+      else if (samples.length) { queue.push(...samples); due = heard + 1200 } // el próximo envío llega antes de que se acabe
+      if (shown && m.cmPerMin !== speed) { speed = m.cmPerMin; onMessage({ type: 'speed', cmPerMin: speed }) }
+      tell(m.signal ? 'live' : 'lost')
+    })
+    mine.addEventListener('over', () => { close(); tell(met ? 'over' : 'unknown') })
+    mine.onerror = () => { if (mine.readyState === EventSource.CLOSED) heard = Math.min(heard, performance.now() - 7000) } // el navegador se rindió: reintenta en 2 s
+  }
+  const timer = window.setInterval(() => {
+    const now = performance.now()
+    if (queue.length) {
+      const samples = queue.splice(0, Math.ceil(queue.length * 100 / Math.max(100, due - now)))
+      onMessage({ type: 'more', from: shown, samples })
+      shown += samples.length
+    }
+    if (now - heard > 9000) { tell('lost'); connect() }
+  }, 100)
+  const close = () => { window.clearInterval(timer); source?.close() }
+  return { send: m => { if (m.type === 'hello') restart() }, close }
+}
+
 const STUDENT_PARAM = 'estudiantes' // ?estudiantes=<sala> abre la pantalla de estudiantes
 const ROOM = Date.now().toString(36) // una sala por ventana de instructor, para no mezclar dos simulaciones
 
@@ -1806,6 +1891,41 @@ function startTicker(tick: () => void, ms: number) {
   const worker = new Worker(url)
   worker.onmessage = tick
   return () => { worker.terminate(); URL.revokeObjectURL(url) }
+}
+
+// ── Recuperar una simulación si la página se cierra ───────
+// Se guarda en este computador a medida que avanza, siempre antes de enviarla: así, al retomarla, no falta nada de
+// lo que ya vieron los estudiantes. Los valores van en bloques para no volver a escribir los anteriores.
+const SAVED_KEY = 'ctg-en-vivo', SAVED_BLOCK = 2000, SAVED_MS = 10 * 60_000
+interface SavedLive { sim: LiveSim; scenario: Scenario; cmPerMin: number; run: number; session: LiveSession | null }
+let savedSim: LiveSim | null = null, savedCount = 0
+function saveLive(sim: LiveSim, rest: Omit<SavedLive, 'sim'>) {
+  const { samples, at, ...state } = sim
+  if (sim !== savedSim) { savedSim = sim; savedCount = 0 }
+  try {
+    if (samples.length > savedCount) for (let k = Math.floor(savedCount / SAVED_BLOCK); k * SAVED_BLOCK < samples.length; k++)
+      localStorage.setItem(`${SAVED_KEY}-${k}`, JSON.stringify(packSamples(samples.slice(k * SAVED_BLOCK, (k + 1) * SAVED_BLOCK))))
+    savedCount = samples.length
+    localStorage.setItem(SAVED_KEY, JSON.stringify({ ...rest, state, count: savedCount, savedAt: Date.now() }))
+  } catch { /* sin espacio o sin permiso: la simulación sigue, solo que no se podrá retomar */ }
+}
+function clearSavedLive() {
+  savedSim = null
+  localStorage.removeItem(SAVED_KEY)
+  for (let k = 0; localStorage.getItem(`${SAVED_KEY}-${k}`) !== null; k++) localStorage.removeItem(`${SAVED_KEY}-${k}`)
+}
+function loadSavedLive(): SavedLive | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SAVED_KEY) ?? 'null')
+    if (!saved) return null
+    if (Date.now() - saved.savedAt > SAVED_MS) { clearSavedLive(); return null }
+    const { state, count, savedAt, ...rest } = saved, samples: LiveSample[] = []
+    for (let k = 0; samples.length < count; k++) samples.push(...unpackSamples(JSON.parse(localStorage.getItem(`${SAVED_KEY}-${k}`)!)))
+    const forever = (v: number | null) => v ?? Infinity // JSON no guarda Infinity
+    const sim: LiveSim = { ...state, samples: samples.slice(0, count), extendAt: forever(state.extendAt), plan: { ...state.plan, duration: forever(state.plan.duration) } }
+    changeLive(sim, {}) // rehace los próximos valores, partiendo del último que salió
+    return { ...rest, sim }
+  } catch { clearSavedLive(); return null }
 }
 
 // ── Exportación PNG con tamaño físico real (solo para descarga) ──
@@ -2973,47 +3093,68 @@ function liveReadout(samples: LiveSample[]) {
 }
 
 // Lienzo que ocupa todo el espacio disponible. Devuelve la función que lo vuelve a dibujar.
-function useLiveCanvas(samples: () => LiveSample[] | null, cmPerMin: number, paper: boolean, maxHeight = Infinity) {
+// Con `slide`, el papel se puede arrastrar para mirar lo anterior.
+function useLiveCanvas(samples: () => LiveSample[] | null, cmPerMin: number, paper: boolean, { maxHeight = Infinity, slide = false } = {}) {
   const areaRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
+  const [back, setBack] = useState<number | null>(null) // segundo donde empieza lo que se mira; null = el presente
+  const grab = useRef<{ x: number; from: number } | null>(null)
   useEffect(() => {
     const area = areaRef.current!
-    const watch = new ResizeObserver(() => setSize({ width: area.clientWidth, height: Math.min(area.clientHeight, maxHeight) }))
+    const minCm = 6 // en un teléfono vertical, el papel se achica para que se vean al menos estos cm
+    const watch = new ResizeObserver(() => setSize({
+      width: area.clientWidth, height: Math.min(area.clientHeight, maxHeight, area.clientWidth * CANVAS_H / (AXIS_W + minCm * PX_PER_MIN)),
+    }))
     watch.observe(area)
     return () => watch.disconnect()
   }, [])
   const draw = useRef(() => {})
   draw.current = () => {
     const line = samples()
-    if (line && canvasRef.current && size.width > AXIS_W && size.height > 0) drawLive(canvasRef.current, line, cmPerMin, paper, size.width, size.height)
+    if (line && canvasRef.current && size.width > AXIS_W && size.height > 0) drawLive(canvasRef.current, line, cmPerMin, paper, size.width, size.height, back)
   }
-  useEffect(() => draw.current(), [size, cmPerMin, paper])
+  useEffect(() => draw.current(), [size, cmPerMin, paper, back])
+  const present = () => liveStart(samples()!.length, cmPerMin, size.width, size.height)
+  const handlers = slide && {
+    onPointerDown: (e: React.PointerEvent) => {
+      if (!samples()) return
+      e.currentTarget.setPointerCapture(e.pointerId)
+      grab.current = { x: e.clientX, from: back ?? present() }
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      if (!grab.current || !samples()) return
+      const from = Math.max(0, grab.current.from - (e.clientX - grab.current.x) / (cmPerMin * PX_PER_MIN / 60 * size.height / CANVAS_H))
+      setBack(from >= present() ? null : from)
+    },
+    onPointerUp: () => { grab.current = null },
+    onPointerCancel: () => { grab.current = null },
+  }
   const view = (
-    <div ref={areaRef} className="w-full h-full flex items-center overflow-hidden">
-      <canvas ref={canvasRef} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 8 }} />
+    <div ref={areaRef} className={`w-full h-full flex overflow-hidden ${slide ? 'items-start' : 'items-center'}`}>
+      <canvas ref={canvasRef} {...handlers} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 8, touchAction: slide ? 'none' : undefined }} />
     </div>
   )
-  return { view, draw }
+  return { view, draw, past: back !== null, toPresent: () => { grab.current = null; setBack(null) } }
 }
 
 interface Scenario { name: string; config: CTGConfig }
 
-function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void }) {
+function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: SavedLive | null; onExit: () => void }) {
   const U = useUI()
   const [scenario, setScenario] = useState(initial)
   const simRef = useRef<LiveSim>()
-  const sim = simRef.current ??= startLive(initial.config)
+  const sim = simRef.current ??= resume?.sim ?? startLive(initial.config)
   const [running, setRunning] = useState(false)
   const [rate, setRate] = useState(1)           // avance del tiempo
-  const [cmPerMin, setCmPerMin] = useState(1)   // velocidad del papel
+  const [cmPerMin, setCmPerMin] = useState(resume?.cmPerMin ?? 1) // velocidad del papel
   const [, refresh] = useState(0)               // vuelve a escribir los números cuando cambia el segundo
   const [, replan] = useState(0)                // y el panel cuando el instructor cambia algo
   const fileRef = useRef<HTMLInputElement>(null)
   const { paper, duration } = scenario.config
-  const { view, draw } = useLiveCanvas(() => simRef.current!.samples, cmPerMin, paper, CANVAS_H * 2.4)
+  const { view, draw } = useLiveCanvas(() => simRef.current!.samples, cmPerMin, paper, { maxHeight: CANVAS_H * 2.4 })
 
-  // Pantalla de estudiantes: recibe todo al conectarse o partir de nuevo, y después solo lo que va saliendo.
+  // Pantalla de estudiantes en este computador: recibe todo al conectarse o partir de nuevo, y después solo lo que va saliendo.
   const link = useRef<LiveLink>()
   const sendAll = useRef(() => {})
   sendAll.current = () => link.current?.send({ type: 'all', samples: simRef.current!.samples, cmPerMin, paper })
@@ -3026,6 +3167,56 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
   const openStudents = () => {
     const w = window.open(`${window.location.pathname}?${STUDENT_PARAM}=${ROOM}`, 'ctg-estudiantes', 'popup,width=1280,height=720')
     if (!w) window.alert('El navegador bloqueó la ventana. Permite las ventanas emergentes para este sitio y vuelve a intentarlo.')
+  }
+
+  // Estudiantes conectados por internet, con un código.
+  const [session, setSession] = useState(resume?.session ?? null)
+  const [sending, setSending] = useState<PublishStatus>('sending')
+  const [showCode, setShowCode] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const run = useRef(resume?.run ?? 0) // sube cada vez que se parte de nuevo
+  const save = useRef(() => {})
+  save.current = () => { if (sim.clock > 0 || session) saveLive(simRef.current!, { scenario, cmPerMin, run: run.current, session }) }
+  const canSave = useRef(false)
+  const outgoing = useRef(() => ({ run: 0, samples: [] as LiveSample[], cmPerMin, paper }))
+  outgoing.current = () => {
+    if (canSave.current) save.current() // primero se guarda y después se envía
+    return { run: run.current, samples: simRef.current!.samples, cmPerMin, paper }
+  }
+  useEffect(() => session ? publishLive(session, () => outgoing.current(), setSending) : undefined, [session])
+  const connectStudents = async () => {
+    if (session && sending !== 'over') { setShowCode(true); return }
+    setCreating(true)
+    try {
+      const r = await callServer({ action: 'create', token: instructorToken() })
+      if (r.status === 401) { forgetInstructor(); window.alert('La clave de instructor cambió. Vuelve a entrar con la clave nueva para conectar estudiantes; esta simulación puede seguir sin ellos.'); return }
+      if (!r.ok) throw new Error(String(r.status))
+      run.current = 0
+      setSending('sending')
+      setSession(await r.json())
+      setShowCode(true)
+    } catch { window.alert('No se pudo crear el código. Revisa la conexión a internet e inténtalo de nuevo.') } finally { setCreating(false) }
+  }
+  // Guarda lo ocurrido por si la página se cierra. Si hay otra simulación abierta en otra pestaña, se guarda solo esa.
+  useEffect(() => {
+    let release = () => {}, gone = false
+    navigator.locks?.request(SAVED_KEY, { ifAvailable: true }, lock => {
+      if (!lock || gone) return
+      canSave.current = true
+      return new Promise<void>(done => { release = done })
+    })
+    const stop = startTicker(() => { if (canSave.current) save.current() }, 2000)
+    const onLeave = (ev: BeforeUnloadEvent) => {
+      if (canSave.current) save.current()
+      if (simRef.current!.clock > 0) ev.preventDefault() // el navegador pregunta antes de cerrar
+    }
+    window.addEventListener('beforeunload', onLeave)
+    return () => { gone = true; canSave.current = false; release(); stop(); window.removeEventListener('beforeunload', onLeave) }
+  }, [])
+  const finish = () => {
+    if (session) callServer({ action: 'end', ...session }).catch(() => {}) // si no hay internet, se borra sola a los 10 min
+    if (canSave.current) { canSave.current = false; clearSavedLive() }
+    onExit()
   }
 
   // El avance se mide con el reloj del computador, así el tiempo es exacto aunque la pantalla se atrase.
@@ -3050,6 +3241,7 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
   const restart = (next: Scenario) => {
     setRunning(false)
     simRef.current = startLive(next.config)
+    run.current++
     setScenario({ ...next }) // objeto nuevo: obliga a dibujar otra vez aunque el caso sea el mismo
   }
   const loadScenario = (file: File) => {
@@ -3074,13 +3266,33 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
     <div className="fixed inset-0 z-40 flex flex-col" role="dialog" aria-label="Simulación en vivo" style={{ background: U.appBg }}>
       <div className="px-4 py-2.5 border-b flex items-center gap-5 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
         <button className={secondary} style={secondaryStyle}
-          onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido en esta simulación (puedes guardarlo antes con «Exportar PNG»). ¿Volver al editor?')) onExit() }}>
+          onClick={() => {
+            const students = session && sending !== 'over' ? ' y se cerrará para los estudiantes conectados' : ''
+            const question = `Se va a borrar lo ocurrido en esta simulación${students} (puedes guardarlo antes con «Exportar PNG»). ¿Volver al editor?`
+            if (students ? window.confirm(question) : mayDiscard(question)) finish()
+          }}>
           <ArrowLeft size={14} /> Volver al editor
         </button>
         <div className="min-w-0">
           <p className="text-sm font-bold truncate" style={{ color: U.headerText }}>{scenario.name || 'Simulación en vivo'}</p>
           <p className="text-[11px]" style={{ color: U.textMuted }}>{status} · caso de {duration} min</p>
         </div>
+        {session && sending !== 'over' ? (
+          <button onClick={connectStudents} title="Mostrar el código en grande"
+            className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg border text-left" style={{ borderColor: U.borderStrong, background: U.cardBg }}>
+            <span className="rounded-full shrink-0" style={{ width: 8, height: 8, background: sending === 'lost' ? '#ef4444' : '#16a34a' }} />
+            <span>
+              <span className="block text-sm font-bold tabular-nums leading-tight" style={{ color: U.headerText }}>Código {spacedCode(session.code)}</span>
+              <span className="block text-[11px] leading-tight" style={{ color: sending === 'lost' ? '#b91c1c' : U.textMuted }}>
+                {sending === 'lost' ? 'Sin internet: los estudiantes no ven lo nuevo' : 'Transmitiendo a los estudiantes'}
+              </span>
+            </span>
+          </button>
+        ) : (
+          <button className={secondary} style={secondaryStyle} disabled={creating} onClick={connectStudents}>
+            <Wifi size={14} /> {creating ? 'Creando código…' : session ? 'El código venció: crear otro' : 'Conectar estudiantes'}
+          </button>
+        )}
         <div className="ml-auto flex items-baseline gap-6 tabular-nums" style={{ color: U.headerText }}>
           {[
             { name: 'FCF', value: shown.fhr, unit: 'lpm', color: U.fhrText },
@@ -3135,45 +3347,104 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
           <MonitorUp size={14} /> Abrir pantalla de estudiantes
         </button>
       </div>
+      {showCode && session && <CodeDialog code={session.code} onClose={() => setShowCode(false)} />}
+    </div>
+  )
+}
+
+// Código en grande, para mostrarlo al curso.
+const spacedCode = (code: string) => `${code.slice(0, 3)} ${code.slice(3)}`
+const cleanCode = (text: string) => text.replace(/\D/g, '').slice(0, 6)
+function CodeDialog({ code, onClose }: { code: string; onClose: () => void }) {
+  const U = useUI()
+  const [copied, setCopied] = useState(false)
+  const copy = () => navigator.clipboard.writeText(`${window.location.origin}/?${CODE_PARAM}=${code}`).then(() => setCopied(true), () => window.alert('No se pudo copiar el enlace.'))
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(15,23,42,0.55)' }} onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Código para los estudiantes" onClick={e => e.stopPropagation()}
+        className="w-full rounded-2xl border shadow-2xl text-center" style={{ maxWidth: 760, background: U.panelBg, borderColor: U.borderStrong, padding: 'clamp(24px, 5vw, 48px)' }}>
+        <p style={{ color: U.textMuted, fontSize: 'clamp(16px, 2.4vw, 24px)' }}>Entra a</p>
+        <p className="font-bold break-all" style={{ color: U.headerText, fontSize: 'clamp(20px, 4vw, 38px)' }}>{window.location.host}</p>
+        <p className="mt-6" style={{ color: U.textMuted, fontSize: 'clamp(16px, 2.4vw, 24px)' }}>Elige Estudiante y escribe el código</p>
+        <p className="font-bold tabular-nums whitespace-nowrap" style={{ color: U.accent, fontSize: 'clamp(52px, 13vw, 132px)', lineHeight: 1.15 }}>{spacedCode(code)}</p>
+        <div className="flex justify-center gap-3 mt-7 flex-wrap">
+          <button onClick={copy} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-sm font-semibold"
+            style={{ borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }}>
+            {copied ? <><Check size={16} /> Enlace copiado</> : <><Copy size={16} /> Copiar enlace directo</>}
+          </button>
+          <button autoFocus onClick={onClose} className="px-5 py-2.5 rounded-lg text-sm font-semibold text-white" style={{ background: U.exportPrimaryBg }}>Listo</button>
+        </div>
+      </div>
     </div>
   )
 }
 
 // ── Pantalla de estudiantes ───────────────────────────────
-// Solo el trazado y los números. El botón de pantalla completa aparece al mover el mouse.
-function StudentScreen({ room }: { room: string }) {
+// Solo el trazado y los números. Los botones aparecen al mover el mouse o tocar la pantalla.
+function StudentScreen({ connect, onLeave }: {
+  connect: (onMessage: (m: LiveMessage) => void) => LiveLink
+  onLeave?: (note?: string) => void // solo para quien entró con un código
+}) {
   const samples = useRef<LiveSample[] | null>(null)
   const [cmPerMin, setCmPerMin] = useState(1)
   const [paper, setPaper] = useState(true)
   const [n, setNumbers] = useState<ReturnType<typeof liveReadout> | null>(null)
+  const [status, setStatus] = useState<LinkStatus>('live')
   const [pointer, setPointer] = useState(false)
-  const { view, draw } = useLiveCanvas(() => samples.current, cmPerMin, paper)
+  const { view, draw, past, toPresent } = useLiveCanvas(() => samples.current, cmPerMin, paper, { slide: true })
 
   useEffect(() => {
+    const title = document.title
     document.title = 'Monitor fetal'
     const show = () => { draw.current(); setNumbers(liveReadout(samples.current!)) }
-    const link = openLink(room, m => {
-      if (m.type === 'all') { samples.current = m.samples; setCmPerMin(m.cmPerMin); setPaper(m.paper); show() }
+    const link = connect(m => {
+      if (m.type === 'all') { samples.current = m.samples; setCmPerMin(m.cmPerMin); setPaper(m.paper); toPresent(); show() }
       else if (m.type === 'speed') setCmPerMin(m.cmPerMin)
       else if (m.type === 'more') {
         if (samples.current?.length !== m.from) { link.send({ type: 'hello' }); return } // se perdió algo: pide todo otra vez
         samples.current.push(...m.samples)
         show()
+      } else if (m.type === 'status') {
+        if (m.status === 'unknown') onLeave?.('No hay ninguna simulación con ese código. Revísalo con tu instructor.')
+        setStatus(m.status)
       }
     })
     link.send({ type: 'hello' })
-    return link.close
-  }, [room])
+    return () => { link.close(); document.title = title }
+  }, [])
   useEffect(() => {
     let timer = 0
     const onMove = () => { setPointer(true); window.clearTimeout(timer); timer = window.setTimeout(() => setPointer(false), 2500) }
-    window.addEventListener('mousemove', onMove)
-    return () => { window.removeEventListener('mousemove', onMove); window.clearTimeout(timer) }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerdown', onMove)
+    return () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerdown', onMove); window.clearTimeout(timer) }
+  }, [])
+  useEffect(() => { // que el teléfono no apague la pantalla durante la simulación
+    let lock: WakeLockSentinel | undefined, gone = false
+    const keepOn = () => {
+      if (document.visibilityState === 'visible') navigator.wakeLock?.request('screen').then(l => { if (gone) l.release(); else lock = l }, () => {})
+    }
+    keepOn()
+    document.addEventListener('visibilitychange', keepOn)
+    return () => { gone = true; lock?.release(); document.removeEventListener('visibilitychange', keepOn) }
   }, [])
 
-  const big = 'clamp(48px, 13vh, 170px)', small = 'clamp(14px, 2.6vh, 30px)'
+  const button = 'inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold text-white'
+  if (status === 'over') return (
+    <div className="flex flex-col items-center justify-center gap-6 px-6 text-center" style={{ background: '#050816', height: '100dvh' }}>
+      <p className="text-2xl font-bold" style={{ color: '#f8fafc' }}>La simulación terminó</p>
+      <button className={button} style={{ background: '#0891b2' }} onClick={() => onLeave?.()}>Volver al inicio</button>
+    </div>
+  )
+
+  const big = 'min(13vh, 10.5vw, 170px)', small = 'clamp(12px, 2.6vh, 30px)'
   return (
-    <div className="h-screen flex flex-col overflow-hidden" style={{ background: '#050816', cursor: pointer ? 'default' : 'none' }}>
+    <div className="flex flex-col overflow-hidden select-none" style={{ background: '#050816', height: '100dvh', cursor: pointer ? 'default' : 'none' }}>
       <div className="shrink-0 flex items-end justify-between px-[3vw] py-[2vh] tabular-nums" style={{ gap: '3vw' }}>
         {[
           { name: 'FCF', unit: 'lpm', value: n?.fhr, color: '#6EE7FF' },
@@ -3189,14 +3460,135 @@ function StudentScreen({ room }: { room: string }) {
       <div className="flex-1 min-h-0 px-3 pb-3 relative">
         {view}
         {!n && <p className="absolute inset-0 flex items-center justify-center" style={{ color: '#94a3b8', fontSize: small }}>Esperando la señal del monitor</p>}
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 whitespace-nowrap">
+          {status === 'lost' && <p role="status" className="px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: '#b91c1c' }}>Sin señal. Reconectando…</p>}
+          {past && <button onClick={toPresent} className={button} style={{ background: '#b45309' }}><SkipForward size={16} /> Volver al presente</button>}
+        </div>
       </div>
-      {pointer && !document.fullscreenElement && (
-        <button onClick={() => { document.documentElement.requestFullscreen?.(); setPointer(false) }}
-          className="fixed bottom-6 right-6 inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold text-white"
-          style={{ background: '#0891b2' }}>
-          <Maximize size={16} /> Pantalla completa
-        </button>
+      {pointer && (
+        <div className="fixed bottom-6 right-6 flex gap-3">
+          {onLeave && <button onClick={() => onLeave()} className={button} style={{ background: '#475569' }}><LogOut size={16} /> Salir</button>}
+          {!document.fullscreenElement && document.documentElement.requestFullscreen && (
+            <button onClick={() => { document.documentElement.requestFullscreen(); setPointer(false) }} className={button} style={{ background: '#0891b2' }}>
+              <Maximize size={16} /> Pantalla completa
+            </button>
+          )}
+        </div>
       )}
+    </div>
+  )
+}
+
+// ── Entrada: estudiante o instructor ──────────────────────
+const CODE_PARAM = 'codigo' // ?codigo=123456 entra directo a esa simulación
+const INSTRUCTOR_KEY = 'ctg-instructor'
+const instructorToken = () => localStorage.getItem(INSTRUCTOR_KEY) ?? sessionStorage.getItem(INSTRUCTOR_KEY)
+const forgetInstructor = () => { localStorage.removeItem(INSTRUCTOR_KEY); sessionStorage.removeItem(INSTRUCTOR_KEY) }
+
+function StartScreen({ note, onStudent, onInstructor }: { note?: string; onStudent: (code: string) => void; onInstructor: () => void }) {
+  const U = uiThemeLight
+  const [known, setKnown] = useState(() => !!instructorToken()) // ya entró con la clave en este computador
+  const [role, setRole] = useState<'student' | 'instructor'>(known && !note ? 'instructor' : 'student')
+  const [code, setCode] = useState('')
+  const [key, setKey] = useState('')
+  const [remember, setRemember] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(note ?? '')
+
+  const submit = async (ev: React.FormEvent) => {
+    ev.preventDefault()
+    if (role === 'student') {
+      if (code.length === 6) onStudent(code)
+      else setError('El código tiene 6 números.')
+      return
+    }
+    if (known) { onInstructor(); return }
+    if (!key.trim()) { setError('Escribe la clave de instructor.'); return }
+    setBusy(true); setError('')
+    try {
+      const r = await callServer({ action: 'login', key })
+      if (r.status === 401) { setError('La clave no es correcta.'); return }
+      if (!r.ok) throw new Error(String(r.status))
+      ;(remember ? localStorage : sessionStorage).setItem(INSTRUCTOR_KEY, (await r.json()).token)
+      onInstructor()
+    } catch { setError('No se pudo conectar. Revisa la conexión a internet e inténtalo de nuevo.') } finally { setBusy(false) }
+  }
+  const field = 'w-full rounded-lg border px-4 outline-none focus:ring-2 focus:ring-cyan-600'
+  const fieldStyle = { borderColor: U.inputBorder, background: U.inputBg, color: U.inputText }
+
+  return (
+    <div className="flex items-center justify-center p-4 overflow-y-auto" style={{ minHeight: '100dvh', background: U.appBg }}>
+      <main className="w-full rounded-2xl border shadow-xl" style={{ maxWidth: 420, background: U.panelBg, borderColor: U.borderStrong, padding: 28 }}>
+        <div className="flex items-center gap-3 mb-6">
+          <img src="/logo-icon.png" alt="" width={44} height={44} style={{ borderRadius: 10 }} />
+          <div>
+            <h1 className="text-xl font-bold leading-tight" style={{ color: U.headerText }}>CTG <span style={{ color: U.accent }}>Creator</span></h1>
+            <p className="text-xs" style={{ color: U.textMuted }}>Simulación de cardiotocografía</p>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 rounded-lg p-1 mb-5" role="group" aria-label="Entrar como" style={{ background: U.border }}>
+          {([['student', 'Estudiante'], ['instructor', 'Instructor']] as const).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={role === value} onClick={() => { setRole(value); setError('') }}
+              className="py-2.5 rounded-md text-sm font-semibold transition-colors"
+              style={role === value ? { background: U.cardBg, color: U.accentActive, boxShadow: '0 1px 3px rgba(15,23,42,0.18)' } : { color: U.textMuted }}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <form onSubmit={submit}>
+          {role === 'student' ? (
+            <label className="block">
+              <span className="block text-sm font-semibold mb-1.5" style={{ color: U.text }}>Código de la simulación</span>
+              <input autoFocus value={spacedCode(code).trim()} onChange={e => { setCode(cleanCode(e.target.value)); setError('') }}
+                inputMode="numeric" autoComplete="off" placeholder="000 000" aria-describedby="start-note"
+                className={`${field} py-3 text-3xl font-bold text-center tabular-nums`} style={{ ...fieldStyle, letterSpacing: '0.08em' }} />
+            </label>
+          ) : known ? (
+            <p className="text-sm" style={{ color: U.text }}>
+              Este computador ya tiene la clave.{' '}
+              <button type="button" className="underline font-semibold" style={{ color: U.accentActive }} onClick={() => { forgetInstructor(); setKnown(false) }}>Olvidarla</button>
+            </p>
+          ) : (
+            <>
+              <label className="block">
+                <span className="block text-sm font-semibold mb-1.5" style={{ color: U.text }}>Clave de instructor</span>
+                <input autoFocus type="password" autoComplete="current-password" value={key} onChange={e => { setKey(e.target.value); setError('') }}
+                  aria-describedby="start-note" className={`${field} py-3 text-base`} style={fieldStyle} />
+              </label>
+              <label className="flex items-center gap-2 mt-3 text-sm" style={{ color: U.text }}>
+                <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} style={{ width: 16, height: 16, accentColor: U.accent }} />
+                Recordar en este computador
+              </label>
+            </>
+          )}
+          <p id="start-note" role="alert" className="text-sm mt-3" style={{ color: '#b91c1c', minHeight: 20 }}>{error}</p>
+          <button disabled={busy} className="w-full mt-2 py-3 rounded-lg text-sm font-semibold text-white disabled:opacity-60" style={{ background: U.accentActive }}>
+            {busy ? 'Entrando…' : role === 'student' ? 'Ver el trazado' : 'Entrar'}
+          </button>
+        </form>
+      </main>
+    </div>
+  )
+}
+
+// Ofrece retomar una simulación que quedó a medias.
+function ResumeDialog({ saved, onResume, onDiscard }: { saved: SavedLive; onResume: () => void; onDiscard: () => void }) {
+  const U = useUI()
+  return (
+    <div style={{ position: 'fixed', inset: 0, zIndex: 45, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(15,23,42,0.55)', padding: 16 }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="resume-title" className="w-full rounded-2xl border shadow-2xl"
+        style={{ maxWidth: 460, background: U.panelBg, borderColor: U.borderStrong, padding: 28 }}>
+        <h2 id="resume-title" className="text-lg font-bold" style={{ color: U.headerText }}>Quedó una simulación sin terminar</h2>
+        <p className="text-sm mt-2" style={{ color: U.textMuted }}>
+          {saved.scenario.name || 'Caso sin nombre'}, detenida en {clockText(saved.sim.clock)}.
+          {saved.session && ` Al retomarla, los estudiantes siguen con el código ${spacedCode(saved.session.code)}.`}
+        </p>
+        <div className="flex gap-3 mt-6">
+          <button autoFocus onClick={onResume} className="flex-1 py-2.5 rounded-lg text-sm font-semibold text-white" style={{ background: U.exportPrimaryBg }}>Retomar</button>
+          <button onClick={onDiscard} className="flex-1 py-2.5 rounded-lg border text-sm font-semibold"
+            style={{ borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }}>Borrarla</button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -3206,8 +3598,22 @@ let nextId = 1
 let nextTocoId = 1
 
 export default function App() {
-  const room = new URLSearchParams(window.location.search).get(STUDENT_PARAM)
-  return room ? <StudentScreen room={room} /> : <Editor />
+  const params = new URLSearchParams(window.location.search), room = params.get(STUDENT_PARAM)
+  const [entry, setEntry] = useState<{ as: 'start'; note?: string } | { as: 'student'; code: string } | { as: 'instructor' }>(() => {
+    const code = cleanCode(params.get(CODE_PARAM) ?? '')
+    return code.length === 6 ? { as: 'student', code } : { as: 'start' }
+  })
+  if (room) return <StudentScreen connect={onMessage => openLink(room, onMessage)} />
+  if (entry.as === 'instructor') return <Editor />
+  if (entry.as === 'student') return (
+    <StudentScreen connect={onMessage => watchLive(entry.code, onMessage)}
+      onLeave={note => { window.history.replaceState(null, '', window.location.pathname); setEntry({ as: 'start', note }) }} />
+  )
+  return (
+    <StartScreen note={entry.note} onInstructor={() => setEntry({ as: 'instructor' })}
+      // El código queda en la dirección: si el estudiante recarga la página, vuelve a la misma simulación.
+      onStudent={code => { window.history.replaceState(null, '', `?${CODE_PARAM}=${code}`); setEntry({ as: 'student', code }) }} />
+  )
 }
 
 function Editor() {
@@ -3247,6 +3653,13 @@ function Editor() {
   const [caseName, setCaseName] = useState('')
   const [showWelcome, setShowWelcome] = useState(true)
   const [live, setLive] = useState<Scenario | null>(null) // caso con que se abrió la simulación en vivo
+  const [saved, setSaved] = useState<SavedLive | null>(null) // simulación que quedó a medias, si hay
+  const [resume, setResume] = useState<SavedLive | null>(null) // la que se decidió retomar
+  useEffect(() => {
+    navigator.locks?.query().then(({ held }) => { // si sigue abierta en otra pestaña, no quedó a medias
+      if (!held?.some(l => l.name === SAVED_KEY)) setSaved(loadSavedLive())
+    })
+  }, [])
   type ManualTab = 'trazado' | 'accels' | 'decels' | 'contracciones'
   const [lastManualTab, setLastManualTab] = useState<ManualTab>('trazado')
   useEffect(() => { if (sidebarTab !== 'asistido') setLastManualTab(sidebarTab) }, [sidebarTab])
@@ -3512,7 +3925,15 @@ function Editor() {
         onImport={() => importInputRef.current?.click()}
       />
     )}
-    {live && <LiveScreen initial={live} onExit={() => setLive(null)} />}
+    {live && <LiveScreen initial={live} resume={resume} onExit={() => { setLive(null); setResume(null) }} />}
+    {saved && !live && (
+      <ResumeDialog saved={saved}
+        onResume={() => { setResume(saved); setLive(saved.scenario); setSaved(null); setShowWelcome(false) }}
+        onDiscard={() => {
+          if (saved.session) callServer({ action: 'end', ...saved.session }).catch(() => {})
+          clearSavedLive(); setSaved(null)
+        }} />
+    )}
     <div className="flex h-screen overflow-hidden" style={{ background: U.appBg }}>
 
       {/* ── SIDEBAR ── */}

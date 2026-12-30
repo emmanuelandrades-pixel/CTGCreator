@@ -309,3 +309,13 @@ Emma tiene 29 trazados reales categorizados por tipo de desaceleración (formato
 | Estado | Producción en Vercel | En desarrollo |
 
 El JSON exportado por CTG Creator puede adaptarse al formato de casos de FetalPhysio con ajuste mínimo.
+
+---
+
+## 13. SIMULACIÓN EN VIVO (diciembre 2026)
+
+- **Entrada:** `StartScreen` pide elegir Estudiante (código de 6 números) o Instructor (clave común). `?codigo=123456` entra directo.
+- **Transmisión por internet:** `publishLive` y `watchLive` (en `src/App.tsx`) hablan con `api/live.ts`, una función de Vercel que guarda en Neon (proyecto `ctg-creator`) solo los valores ya emitidos. El esquema de las tablas está al inicio de ese archivo.
+- **Variables en Vercel (Production):** `DATABASE_URL` e `INSTRUCTOR_KEY`. Para cambiar la clave de instructor se edita `INSTRUCTOR_KEY` y se vuelve a desplegar.
+- **Regla central:** lo ya emitido nunca cambia. `LiveSim.samples` solo crece; las intervenciones pasan por `changeLive`.
+- **Borrado:** la simulación se borra al volver al editor, o tras 10 min sin noticias del instructor. Mientras tanto se puede retomar desde el mismo computador (`saveLive` / `loadSavedLive`).

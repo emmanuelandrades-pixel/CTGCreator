@@ -1,5 +1,9 @@
 {
   "buildCommand": "vite build",
   "outputDirectory": "dist",
-  "framework": "vite"
+  "framework": "vite",
+  "regions": ["gru1"],
+  "functions": {
+    "api/live.ts": { "maxDuration": 300, "supportsCancellation": true }
+  }
 }
