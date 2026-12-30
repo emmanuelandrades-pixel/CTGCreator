@@ -1348,7 +1348,7 @@ function tocoSampler(config: CTGConfig): (t: number, x: number) => { v: number; 
 // ── Papel ─────────────────────────────────────────────────
 // Papel CTG chileno entre las posiciones x0 y x1. La cuadrícula se mide en cm de papel (PX_PER_MIN px
 // cada uno, de cm0 a cm1) y es siempre la misma; `cmPerMin` solo decide a qué minuto corresponde cada cm.
-function drawPaper(ctx: CanvasRenderingContext2D, th: ReturnType<typeof theme>, x0: number, x1: number, cm0: number, cm1: number, cmPerMin: number) {
+function drawPaper(ctx: CanvasRenderingContext2D, th: ReturnType<typeof theme>, x0: number, x1: number, cm0: number, cm1: number, cmPerMin: number, minutes = { font: '9px system-ui', color: th.timeLabel }) {
   const from = (step: number) => Math.max(1, Math.ceil(cm0 / step)) * step // primera marca visible (nunca en 0)
   ctx.setLineDash([])
   // Horizontal FCF: línea fina cada 10 lpm, marcada cada 30 lpm
@@ -1379,7 +1379,7 @@ function drawPaper(ctx: CanvasRenderingContext2D, th: ReturnType<typeof theme>, 
     ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke()
   })
   // Minutos, sobre las líneas oscuras
-  ctx.fillStyle = th.timeLabel; ctx.font = '9px system-ui'; ctx.textAlign = 'center'
+  ctx.fillStyle = minutes.color; ctx.font = minutes.font; ctx.textAlign = 'center'
   for (let cm = from(3); cm <= cm1; cm += 3) ctx.fillText(cm / cmPerMin + "'", cm * PX_PER_MIN, CANVAS_H - 3)
   // Escala FCF (lpm) reimpresa cada 10 cm
   ctx.font = '8.5px system-ui'; ctx.textAlign = 'right'
@@ -1723,13 +1723,16 @@ function livePlan(sim: LiveSim): { current: PlanItem[]; coming: PlanItem[] } {
 
 // Dibuja lo emitido en un lienzo de width × height px, con el punto actual siempre a la vista.
 // Solo necesita los valores y la velocidad del papel: no sabe nada del caso.
+// En vivo, la escala fija, los minutos y el trazo van más grandes que en el editor, para leerlos de lejos en el proyector.
+const LIVE_INK = { paper: { fhr: '#963c37', toco: '#78501e' }, screen: { fhr: '#a3b3c8', toco: '#fbbf24' } }
+const LIVE_FONT = 'Archivo, system-ui'
 const LIVE_HEAD = 0.9 // el papel empieza a correr cuando el trazo llega a esta parte del ancho
 // Segundo en que empieza lo visible cuando se mira el presente.
 const liveStart = (count: number, cmPerMin: number, width: number, height: number) =>
   Math.max(0, (count - 1) / LIVE_HZ - (width * CANVAS_H / height - AXIS_W) * LIVE_HEAD / (cmPerMin * PX_PER_MIN / 60))
 // `from` es el segundo donde empieza lo visible; sin él, se mira el presente.
 function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: number, paper: boolean, width: number, height: number, from: number | null = null) {
-  const th = theme(paper), dpr = window.devicePixelRatio || 1, scale = height / CANVAS_H * dpr
+  const th = theme(paper), ink = LIVE_INK[paper ? 'paper' : 'screen'], dpr = window.devicePixelRatio || 1, scale = height / CANVAS_H * dpr
   const w = Math.round(width * dpr), h = Math.round(height * dpr)
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
   const ctx = canvas.getContext('2d')!
@@ -1743,9 +1746,9 @@ function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: nu
   ctx.save()
   ctx.beginPath(); ctx.rect(AXIS_W, 0, room, CANVAS_H); ctx.clip()
   ctx.translate(AXIS_W - x0, 0)
-  drawPaper(ctx, th, x0, x1, Math.max(0, x0 / PX_PER_MIN - 1), x1 / PX_PER_MIN + 1, cmPerMin)
+  drawPaper(ctx, th, x0, x1, Math.max(0, x0 / PX_PER_MIN - 1), x1 / PX_PER_MIN + 1, cmPerMin, { font: `500 12.5px ${LIVE_FONT}`, color: ink.fhr })
   // Velocidad del papel, impresa cada 6 cm
-  ctx.fillStyle = th.timeLabel; ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'left'
+  ctx.fillStyle = ink.fhr; ctx.font = `600 11px ${LIVE_FONT}`; ctx.textAlign = 'left'
   for (let cm = Math.floor(x0 / PX_PER_MIN / 6) * 6; cm * PX_PER_MIN < x1; cm += 6) ctx.fillText(`${cmPerMin} cm/min`, cm * PX_PER_MIN + 4, FHR_TOP - 8)
 
   const first = Math.max(0, Math.floor(x0 / pxPerSample) - 1)
@@ -1767,19 +1770,19 @@ function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: nu
   ctx.lineTo(head, TOCO_BOTTOM); ctx.closePath(); ctx.fill()
   const tocoY = (s: LiveSample) => s.tocoLost ? null : tocoToPx(s.toco)
   const fhrY = (s: LiveSample) => s.fhr === null ? null : fhrToPx(clamp(s.fhr, FHR_MIN, FHR_MAX))
-  line(th.toco, 1.5, tocoY)
+  line(th.toco, 1.7, tocoY)
   ctx.shadowColor = th.fhrGlow; ctx.shadowBlur = th.fhrGlowBlur
-  line(th.fhr, th.fhrLineWidth, fhrY)
+  line(th.fhr, 1.4, fhrY)
   ctx.shadowBlur = 0
   ctx.restore()
 
   // Escala fija a la izquierda
   ctx.textAlign = 'right'
-  ctx.fillStyle = th.timeLabel; ctx.font = '9px system-ui'
-  ;[240, 210, 180, 150, 120, 90, 60, 30].forEach(fhr => ctx.fillText(String(fhr), AXIS_W - 5, fhrToPx(fhr) + 3))
-  ctx.fillStyle = th.tocoLabel; ctx.font = '8px system-ui'
-  ;[100, 75, 50, 25].forEach(p => ctx.fillText(String(p), AXIS_W - 5, tocoToPx(p) + 3))
-  ctx.font = 'bold 7px system-ui'; ctx.fillText('mmHg', AXIS_W - 5, TOCO_BOTTOM - 2)
+  ctx.fillStyle = ink.fhr; ctx.font = `500 15px ${LIVE_FONT}`
+  ;[240, 210, 180, 150, 120, 90, 60, 30].forEach(fhr => ctx.fillText(String(fhr), AXIS_W - 5, fhrToPx(fhr) + 5))
+  ctx.fillStyle = ink.toco; ctx.font = `500 13px ${LIVE_FONT}`
+  ;[100, 75, 50, 25].forEach(p => ctx.fillText(String(p), AXIS_W - 5, tocoToPx(p) + 4.5))
+  ctx.font = `600 11px ${LIVE_FONT}`; ctx.fillText('mmHg', AXIS_W - 5, TOCO_BOTTOM - 1)
 
   // La aguja: el instante que se está escribiendo
   const needle = Math.round((AXIS_W + head - x0) * scale) / scale
@@ -2089,7 +2092,7 @@ async function buildExportCanvas(trace: ExportTrace): Promise<HTMLCanvasElement>
   const brandLine2 = 'CTG Creator'
   const brandTextW = Math.max(ctx.measureText(brandLine1).width, ctx.measureText(brandLine2).width)
   const logoSize   = Math.min(midH - 10, 18)
-  const brandGap = 4, brandPad = 6
+  const brandGap = 4
   const blockW = logoSize + brandGap + brandTextW
   const brandCenter = axisW + 4.5 * pxCm
   const logoX = Math.max(axisW + 4, Math.min(brandCenter - blockW / 2, gridEndX - blockW - 4))
@@ -3556,7 +3559,7 @@ function InstructorPanel({ sim, onChange }: { sim: LiveSim; onChange: () => void
   const per10 = rhythm.every ? Math.round(10 / rhythm.every) : 0
   const run = (action: () => void) => { action(); onChange() }
   return (
-    <aside className="shrink-0 relative z-10" aria-label="Panel del instructor"
+    <aside className="desk-side shrink-0 relative z-10" aria-label="Panel del instructor"
       style={{ width: 296, paddingLeft: 8, background: U.edge, boxShadow: `inset 8px 0 0 ${U.edge}, -6px 0 22px rgba(4,14,32,0.45)` }}>
       <div className="thin-scroll h-full overflow-y-auto px-3.5 pt-2.5 pb-3" style={{ background: U.panelBg, '--bar': U.borderStrong } as React.CSSProperties}>
       <SectionTitle>Lanzar ahora</SectionTitle>
@@ -3822,8 +3825,8 @@ function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: Sa
   const connected = session && sending !== 'over', lost = connected && sending === 'lost'
 
   return (
-    <div className="on-stage fixed inset-0 z-40 flex overflow-hidden" role="dialog" aria-label="Simulación en vivo" style={{ background: STAGE, color: ON_STAGE.text }}>
-      <div className="flex-1 min-w-0 flex flex-col">
+    <div className="desk on-stage fixed inset-0 z-40 flex overflow-hidden" role="dialog" aria-label="Simulación en vivo" style={{ background: STAGE, color: ON_STAGE.text }}>
+      <div className="desk-main flex-1 min-w-0 flex flex-col">
         <div className="flex flex-wrap items-center gap-x-7 gap-y-2 px-6 pt-3 pb-3.5 shrink-0">
           <div style={{ flex: '1 1 190px', minWidth: 0 }}>
             <button className="stage-link" onClick={() => {
@@ -3859,7 +3862,7 @@ function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: Sa
           <div className="monitor-small"><Readouts values={shown} /></div>
         </div>
 
-        <div className="flex-1 min-h-0">{view}</div>
+        <div className="desk-paper flex-1 min-h-0">{view}</div>
         <ComingList sim={sim} caseEnd={duration} onChange={() => replan(n => n + 1)} />
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-6 pt-2 pb-4 shrink-0">
@@ -4416,10 +4419,10 @@ function Editor() {
       </Cover>
     )}
     {live && <LiveScreen initial={live} resume={resume} onExit={() => { setLive(null); setResume(null) }} />}
-    <div className="flex h-screen overflow-hidden" style={{ background: STAGE }}>
+    <div className="desk flex h-screen overflow-hidden" style={{ background: STAGE }}>
 
       {/* ── SIDEBAR ── */}
-      <div className="shrink-0 relative z-10" style={{ width: 280, paddingRight: 8, background: U.edge, boxShadow: `inset -8px 0 0 ${U.edge}, 6px 0 22px rgba(4,14,32,0.45)` }}>
+      <div className="desk-side shrink-0 relative z-10" style={{ width: 280, paddingRight: 8, background: U.edge, boxShadow: `inset -8px 0 0 ${U.edge}, 6px 0 22px rgba(4,14,32,0.45)` }}>
       <div className="thin-scroll h-full flex flex-col overflow-y-auto border-r" style={{ background: U.panelBg, borderColor: U.edgeLine, '--bar': U.toggleOff, '--field': U.field } as React.CSSProperties}>
 
         {/* Header */}
@@ -4731,23 +4734,23 @@ function Editor() {
       </div>
 
       {/* ── CANVAS AREA ── */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="desk-main flex-1 flex flex-col overflow-hidden">
 
         {/* Top bar */}
         <div className="pl-7 pr-5 py-3 flex items-center gap-4 shrink-0 whitespace-nowrap" style={{ color: ON_STAGE.text }}>
           <p className="title truncate min-w-0" style={{ fontSize: 19 }}>{caseName || 'Caso sin nombre'}</p>
-          <p className="text-lead mr-auto" style={{ color: ON_STAGE.muted }}>{duration} minutos a 1 cm/min</p>
+          <p className="text-lead [@media(max-width:600px)]:hidden" style={{ color: ON_STAGE.muted }}>{duration} minutos a 1 cm/min</p>
           <button
             onClick={() => setLive({ name: caseName, config: {
               segments, accels, duration, decels, contractions, tocoSegments, engine, seed, cycling, paper, activeSegTime: 0, activeTocoSegTime: 0,
             } })}
-            className="shrink-0 inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-lead font-semibold transition-opacity hover:opacity-90"
+            className="shrink-0 ml-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-lead font-semibold transition-opacity hover:opacity-90"
             style={{ background: '#ffffff', color: INK }}
           ><Play size={16} /> Simulación en vivo</button>
         </div>
 
         {/* Canvas */}
-        <div ref={canvasScrollRef} className="thin-scroll flex-1 overflow-auto" style={{ '--bar': '#4d6f92' } as React.CSSProperties}>
+        <div ref={canvasScrollRef} className="desk-paper thin-scroll flex-1 overflow-auto" style={{ '--bar': '#4d6f92', '--tall': `${CANVAS_H + 156}px` } as React.CSSProperties}>
           <div className="w-max min-w-full">
           <div
             className="relative z-[1] flex items-start"
@@ -4780,7 +4783,7 @@ function Editor() {
         </div>
 
         {/* Bottom bar */}
-        <div className="pl-7 pr-5 py-3 flex items-end justify-between gap-6 shrink-0 text-note" style={{ color: ON_STAGE.muted }}>
+        <div className="desk-foot pl-7 pr-5 py-3 flex items-end justify-between gap-x-6 gap-y-1 shrink-0 text-note" style={{ color: ON_STAGE.muted }}>
           <p>Haz clic en un evento, en el papel o en la guía, para editarlo. Con doble clic en el papel empieza un tramo nuevo.</p>
           <p className="text-right shrink-0">Emmanuel Andrades<br className="[@media(max-height:760px)]:hidden" /><span className="hidden [@media(max-height:760px)]:inline">, </span>Universidad de Talca</p>
         </div>
