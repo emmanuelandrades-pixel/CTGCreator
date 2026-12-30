@@ -334,6 +334,9 @@ Reemplaza la paleta de la sección 8.
 - **Letra:** Archivo variable, alojada en `public/fonts`. Clases propias: `text-note` (13 px, la más chica), `text-ui`, `text-lead`, `brand`, `title`, `figure` (números).
 - **Portada:** `Cover` es una sola escena para entrar, retomar y empezar un caso; cambia la columna de texto y la cinta sigue. Sus estilos están en `src/index.css` (`.cover…`).
 - **Cinta:** `Ribbon` la dibuja en 3D con WebGL y el motor de la app (`RIBBON_CASE`). Baja sola para no tocar el texto (`ribbonDrop`). Se detiene en equipos lentos o con movimiento reducido; sin WebGL muestra `public/cinta.webp` o `cinta-vertical.webp`. Si cambia la cinta, hay que volver a generar esas imágenes.
+- **Controles:** `Slider` es una regla graduada (`Ruler`). `graduation` elige las marcas: las largas siguen al papel (30 lpm, 25 mmHg) y al reloj (15 min, 60 s).
+- **Listas del panel:** `EventCard` es una fila a todo el ancho; cerrada muestra sus valores y su silueta (`outlineOf`, dibujada por el motor), abierta sus controles. Los tramos usan `SegmentRow` y `SegmentEditor`.
+- **Papel del editor:** llega siempre al borde de la ventana (`BlankPaper` completa lo que sobra). `drawCTG` recibe los puntos por píxel de la pantalla para verse nítido: las coordenadas son las mismas, solo cambia la resolución.
 - **Íconos:** `lucide-react`; nada de emojis ni símbolos de texto como ícono.
 - **Logo:** `logo.svg` en la interfaz. `logo-icon.png` se conserva porque lo usa la exportación a PNG, que no debe cambiar.
 - **Intocable:** los colores y la letra dentro del papel (`theme()` y las funciones que dibujan), para que los casos guardados se vean igual.

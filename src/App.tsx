@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
 import {
-  ArrowLeft, Check, ChevronDown, Copy, Download, FolderOpen, LogOut, Maximize, MonitorUp, Moon, Pause, Play, Plus, RefreshCw, RotateCcw,
+  ArrowLeft, Check, ChevronDown, Copy, Download, FolderOpen, LogOut, Maximize, Minus, MonitorUp, Moon, Pause, Play, Plus, RefreshCw, RotateCcw,
   SkipForward, SlidersHorizontal, SquarePen, Sun, TriangleAlert, Wifi, WifiOff, X, type LucideIcon,
 } from 'lucide-react'
 
@@ -13,6 +13,7 @@ const STAGE = 'radial-gradient(130% 120% at 70% 18%, #235078 0, #17365f 36%, #10
 const ON_STAGE = { text: '#ffffff', muted: '#c3d5e4' }
 const SCRIM = 'rgba(9,20,42,0.62)' // detrás de las ventanas
 const SHADOW = '0 16px 34px -10px rgba(3,10,24,0.6)'
+const OPEN_SHADOW = '0 6px 14px -9px rgba(9,24,50,0.45)' // bajo la fila abierta del panel
 
 // El tema claro u oscuro cambia los paneles; es independiente del estilo del trazado (papel/pantalla).
 interface UITheme {
@@ -20,44 +21,37 @@ interface UITheme {
   text: string; textMuted: string; textFaint: string
   border: string; borderStrong: string
   cardBg: string; inputBg: string; inputBorder: string; inputText: string
-  selectBg: string
   accent: string; accentActive: string
-  segActiveBg: string; segActiveBorder: string; segInactiveBg: string; segInactiveBorder: string
-  editBg: string; editBorder: string
   toggleOff: string
   exportPrimaryBg: string; onPrimary: string; exportSecondaryText: string
   fhr: string; fhrText: string; toco: string; tocoText: string // para líneas y barras; para letras
   warn: string
+  field: string; fieldOnCard: string // fondo de los menús: sobre el panel y sobre una tarjeta abierta
+  edge: string; edgeLine: string     // canto del panel, por donde sale el papel
 }
 const uiThemeLight: UITheme = {
   panelBg: '#eff4f8', headerText: INK,
   text: '#22395a', textMuted: '#4a6078', textFaint: '#566c84',
   border: '#d3dfe8', borderStrong: '#b9cad7',
   cardBg: '#ffffff', inputBg: '#ffffff', inputBorder: '#b9cad7', inputText: INK,
-  selectBg: '#ffffff',
   accent: INK, accentActive: INK,
-  segActiveBg: '#ffffff', segActiveBorder: INK,
-  segInactiveBg: 'transparent', segInactiveBorder: '#d3dfe8',
-  editBg: '#ffffff', editBorder: '#c4d4df',
   toggleOff: '#a9bccb',
   exportPrimaryBg: INK, onPrimary: '#ffffff', exportSecondaryText: '#22395a',
   fhr: '#0f8fa8', fhrText: '#0b7489', toco: '#c87b14', tocoText: '#8f5608',
   warn: '#a3271b',
+  field: '#ffffff', fieldOnCard: '#eff4f8', edge: '#dbe6ee', edgeLine: '#c4d4df',
 }
 const uiThemeDark: UITheme = {
   panelBg: '#0e1d36', headerText: '#ffffff',
   text: '#d3e0ec', textMuted: '#a9c1d6', textFaint: '#8fa9c1',
   border: '#1c3150', borderStrong: '#35517a',
   cardBg: '#14284a', inputBg: '#0a1730', inputBorder: '#35517a', inputText: '#ffffff',
-  selectBg: '#0a1730',
   accent: '#e8f1f8', accentActive: '#ffffff',
-  segActiveBg: '#14284a', segActiveBorder: '#e8f1f8',
-  segInactiveBg: 'transparent', segInactiveBorder: '#1c3150',
-  editBg: '#14284a', editBorder: '#35517a',
   toggleOff: '#3d5a82',
   exportPrimaryBg: '#e8f1f8', onPrimary: INK, exportSecondaryText: '#d3e0ec',
   fhr: '#5cc6da', fhrText: '#6fd3e4', toco: '#f0ad4e', tocoText: '#f3b04c',
   warn: '#ffb0a3',
+  field: '#172b4d', fieldOnCard: '#0a1730', edge: '#1b2f52', edgeLine: '#35517a',
 }
 const UICtx = createContext<UITheme>(uiThemeLight)
 const useUI = () => useContext(UICtx)
@@ -414,6 +408,7 @@ const isRegla60 = (t: Decel['type']) =>
   t === 'variableComplicatedDuration' || t === 'variableComplicatedDepth' || t === 'variableComplicatedAmplitude'
 
 function round2(n: number) { return parseFloat(n.toFixed(2)) }
+const comma = (n: number) => String(round2(n)).replace('.', ',') // 2.5 → «2,5»
 
 // Semilla: número que elige el dibujo de un caso. La versión 1 de una propuesta sale de sus propios
 // parámetros; cada versión siguiente avanza un paso fijo, así que siempre se puede volver a la anterior.
@@ -699,9 +694,9 @@ function hitTestElement(
 }
 
 function elementLabel(kind: ElementKind, index: number, decels: Decel[]) {
-  if (kind === 'decel') return `Desaceleración #${index + 1} · ${DECEL_SHORT_NAME[decels[index].type]}`
-  if (kind === 'accel') return `Aceleración #${index + 1}`
-  return `Contracción #${index + 1}`
+  if (kind === 'decel') return `Desaceleración ${index + 1}, ${DECEL_SHORT_NAME[decels[index].type].toLowerCase()}`
+  if (kind === 'accel') return `Aceleración ${index + 1}`
+  return `Contracción ${index + 1}`
 }
 
 // ── Motor 1 (original) ────────────────────────────────────
@@ -1422,13 +1417,17 @@ function drawPaper(ctx: CanvasRenderingContext2D, th: ReturnType<typeof theme>, 
 }
 
 // ── Draw CTG ──────────────────────────────────────────────
-function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
+// `ratio`: puntos de pantalla por píxel. Con más puntos se dibujan las mismas líneas, solo que más nítidas.
+function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig, ratio = 1) {
   const { segments, duration, activeSegTime, paper, tocoSegments, activeTocoSegTime, highlight } = config
   const th = theme(paper)
   const W = Math.round(duration * PX_PER_MIN)
-  canvas.width  = W
-  canvas.height = CANVAS_H
+  const k = clamp(ratio, 1, 16000 / W) // los navegadores no aceptan lienzos de más de 16.384 puntos
+  canvas.width  = Math.round(W * k)
+  canvas.height = Math.round(CANVAS_H * k)
+  canvas.style.width = `${W}px`; canvas.style.height = `${CANVAS_H}px`
   const ctx = canvas.getContext('2d')!
+  ctx.scale(canvas.width / W, canvas.height / CANVAS_H)
 
   ctx.fillStyle = th.bg
   ctx.fillRect(0, 0, W, CANVAS_H)
@@ -1498,7 +1497,7 @@ function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
 
   // FHR
   ctx.strokeStyle = th.fhr; ctx.lineWidth = th.fhrLineWidth
-  ctx.shadowColor = th.fhrGlow; ctx.shadowBlur = th.fhrGlowBlur
+  ctx.shadowColor = th.fhrGlow; ctx.shadowBlur = th.fhrGlowBlur * k
   ctx.beginPath()
   const fhrAt = fhrSampler(config)
   let penDown = false
@@ -2207,14 +2206,8 @@ function downloadPNG(canvas: HTMLCanvasElement, name: string) {
 }
 
 // ── Slider ────────────────────────────────────────────────
-// Barra igual en todos los navegadores (la propia del navegador pone un fondo casi negro con los colores claros).
-const RANGE_CSS = `
-  .ctg-range { -webkit-appearance: none; appearance: none; height: 5px; border-radius: 99px; cursor: pointer; }
-  .ctg-range::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(15,23,42,0.18); }
-  .ctg-range::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(15,23,42,0.18); }
-`
 // Botón − o +: un toque avanza un paso; si se mantiene apretado, sigue avanzando.
-function StepButton({ sign, name, onStep }: { sign: '−' | '+'; name: string; onStep: () => boolean }) {
+function StepButton({ icon: Icon, name, onStep }: { icon: LucideIcon; name: string; onStep: () => boolean }) {
   const U = useUI()
   const step = useRef(onStep)
   step.current = onStep // la del último dibujo, con el valor al día
@@ -2228,15 +2221,43 @@ function StepButton({ sign, name, onStep }: { sign: '−' | '+'; name: string; o
       onPointerDown={ev => { if (ev.button === 0) press(400) }}
       onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
       onClick={ev => { if (ev.detail === 0) step.current() }} // con el teclado o un lector de pantalla
-      className="w-6 h-6 shrink-0 rounded-md border flex items-center justify-center text-base leading-none select-none touch-manipulation hover:opacity-70"
-      style={{ borderColor: U.borderStrong, background: U.inputBg, color: U.text }}
-    >{sign}</button>
+      className="w-7 h-7 shrink-0 rounded-md flex items-center justify-center select-none touch-manipulation transition-opacity hover:opacity-60"
+      style={{ color: U.text }}
+    ><Icon size={15} /></button>
   )
 }
 
-// Todos los números del panel se ajustan igual: escribiendo el valor, con − / + o con la barra.
-// `step` es el paso de la barra y `jump` el de los botones, que además redondean (37 → 40).
-// Con `typedMax` se puede escribir un valor mayor que el tope de la barra.
+// Cada cuánto van las marcas de la regla y las marcas largas. Las largas siguen lo que ya mide el papel
+// (30 lpm, 25 mmHg) y el reloj (15 min, 60 s).
+function graduation(range: number, step: number, unit: string): [number, number] {
+  const every = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20].find(m => m >= step - 1e-9 && range / m <= 36) ?? 50
+  if (range / every <= 10) return [every, every]
+  if (every === 5 && unit === 'lpm') return [5, 30]
+  if (every === 5 && (unit === 'min' || unit === 's')) return [5, 15]
+  if (every === 10 && unit === 's') return [10, 60]
+  return [every, every * (every === 0.5 ? 10 : 5)]
+}
+function Ruler({ min, max, step, unit, value, color }: { min: number; max: number; step: number; unit: string; value: number; color: string }) {
+  const U = useUI()
+  const [every, long] = graduation(max - min, step, unit), per = Math.round(long / every)
+  const at = (v: number) => `${100 * clamp((v - min) / (max - min), 0, 1)}%`
+  const marks = []
+  for (let i = Math.ceil(min / every - 1e-6); i * every <= max + 1e-6; i++) {
+    const x = at(i * every), big = i % per === 0
+    marks.push(<line key={i} x1={x} x2={x} y1={13} y2={big ? 21 : 17} stroke={i * every <= value + 1e-6 ? color : big ? U.toggleOff : U.borderStrong} />)
+  }
+  return (
+    <svg className="ruler-marks" width="100%" height={24} shapeRendering="crispEdges" aria-hidden="true">
+      {marks}
+      <line x1={0} x2="100%" y1={12.5} y2={12.5} stroke={U.borderStrong} />
+      <line x1={0} x2={at(value)} y1={12.5} y2={12.5} stroke={color} strokeWidth={3} />
+    </svg>
+  )
+}
+
+// Todos los números del panel se ajustan igual: escribiendo el valor, con − / + o moviendo la marca de la regla.
+// `step` es el paso de la regla y `jump` el de los botones, que además redondean (37 → 40).
+// Con `typedMax` se puede escribir un valor mayor que el tope de la regla.
 function Slider({ label, value, min, max, step = 1, jump = step, typedMax = max, unit = '', onChange, color, note }: {
   label: string; value: number; min: number; max: number; step?: number; jump?: number; typedMax?: number
   unit?: string; onChange: (v: number) => void; color?: string; note?: string
@@ -2271,17 +2292,17 @@ function Slider({ label, value, min, max, step = 1, jump = step, typedMax = max,
     return to !== from
   }
 
-  const filled = 100 * clamp((value - min) / (max - min), 0, 1)
+  const text = draft ?? String(round2(value))
   return (
-    <div className="mb-2.5">
-      <div className="flex items-center justify-between gap-2 mb-1">
-        <span className="text-ui leading-tight" style={{ color: U.textMuted }}>
-          {label}{note && <span style={{ color: U.text, fontWeight: 600 }}> · {note}</span>}
+    <div className="mb-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-ui leading-tight flex flex-wrap items-baseline gap-x-1.5" style={{ color: U.text }}>
+          <span>{label}</span>{note && <span className="text-note leading-tight first-letter:uppercase inline-block" style={{ color: U.textMuted }}>{note}</span>}
         </span>
-        <span className="flex items-center gap-1 shrink-0">
+        <span className="flex items-baseline shrink-0">
           <input
-            type="number" inputMode="decimal" step="any" min={min} max={typedMax} aria-label={label}
-            value={draft ?? String(round2(value))}
+            type="number" inputMode="decimal" step="any" min={min} max={typedMax} aria-label={label} title="Escribe el valor"
+            value={text}
             onChange={ev => type(ev.target.value)}
             onBlur={accept}
             onKeyDown={ev => {
@@ -2289,21 +2310,22 @@ function Slider({ label, value, min, max, step = 1, jump = step, typedMax = max,
               if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') { ev.preventDefault(); nudge(ev.key === 'ArrowUp' ? 1 : -1) }
             }}
             onWheel={ev => ev.currentTarget.blur()} // al bajar por el panel, la rueda no cambia el número
-            className="w-12 text-ui font-semibold text-center rounded-md px-1 py-0.5 border [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-            style={{ background: U.inputBg, borderColor: U.inputBorder, color: U.inputText }}
+            className="ruler-value figure"
+            style={{ width: `${Math.max(2, text.length) * 0.53 + 0.6}em`, marginRight: unit ? 1 : -3, color: U.headerText, '--box': U.inputBg, '--line': U.inputBorder, '--ink': U.accent } as React.CSSProperties}
           />
-          {unit && <span className="text-note min-w-[30px]" style={{ color: U.textFaint }}>{unit}</span>}
+          {unit && <span className="text-note" style={{ color: U.textMuted }}>{unit}</span>}
         </span>
       </div>
-      <div className="flex items-center gap-1.5">
-        <StepButton sign="−" name={`Disminuir ${label}`} onStep={() => nudge(-1)} />
-        <input
-          type="range" min={min} max={max} step={step} value={value} aria-label={label}
-          onChange={ev => set(round2(Number(ev.target.value)))}
-          className="ctg-range flex-1 min-w-0"
-          style={{ '--c': c, background: `linear-gradient(to right, ${c} ${filled}%, ${U.toggleOff} ${filled}%)` } as React.CSSProperties}
-        />
-        <StepButton sign="+" name={`Aumentar ${label}`} onStep={() => nudge(1)} />
+      <div className="flex items-center gap-1 -mx-1.5">
+        <StepButton icon={Minus} name={`Disminuir ${label}`} onStep={() => nudge(-1)} />
+        <div className="ruler" style={{ '--mark': U.accent } as React.CSSProperties}>
+          <Ruler min={min} max={max} step={step} unit={unit} value={value} color={c} />
+          <input
+            type="range" min={min} max={max} step={step} value={value} aria-label={label}
+            onChange={ev => set(round2(Number(ev.target.value)))}
+          />
+        </div>
+        <StepButton icon={Plus} name={`Aumentar ${label}`} onStep={() => nudge(1)} />
       </div>
     </div>
   )
@@ -2314,15 +2336,15 @@ function Toggle({ label, value, onChange }: { label: string; value: boolean; onC
   const U = useUI()
   return (
     <div className="flex items-center justify-between mb-3">
-      <span className="text-ui" style={{ color: U.textMuted }}>{label}</span>
+      <span className="text-ui" style={{ color: U.text }}>{label}</span>
       <button
         type="button" role="switch" aria-checked={value} aria-label={label}
         onClick={() => onChange(!value)}
-        className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors"
+        className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-lg transition-colors"
         style={{ background: value ? U.accent : U.toggleOff }}
       >
         <span
-          className="inline-block h-3.5 w-3.5 rounded-full transition-all"
+          className="inline-block h-3.5 w-3.5 rounded-sm transition-all"
           style={{ marginLeft: value ? 19 : 3, background: value ? U.onPrimary : '#ffffff' }}
         />
       </button>
@@ -2337,15 +2359,18 @@ function SelectField<T extends string>({ label, value, options, onChange, note }
   const U = useUI()
   return (
     <div className="mb-2.5">
-      <label className="text-note block mb-1" style={{ color: U.textFaint }}>{label}</label>
-      <select
-        value={value} aria-label={label}
-        onChange={ev => onChange(ev.target.value as T)}
-        className="w-full text-ui rounded-md px-2 py-1.5 border"
-        style={{ background: U.selectBg, borderColor: U.inputBorder, color: U.inputText }}
-      >
-        {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
+      <label className="text-note block mb-1" style={{ color: U.textMuted }}>{label}</label>
+      <span className="relative block">
+        <select
+          value={value} aria-label={label}
+          onChange={ev => onChange(ev.target.value as T)}
+          className="appearance-none w-full text-ui font-semibold rounded-lg pl-2.5 pr-8 py-2 text-ellipsis"
+          style={{ background: 'var(--field)', color: U.inputText }}
+        >
+          {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+        <ChevronDown size={16} aria-hidden="true" className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: U.textMuted }} />
+      </span>
       {note && <p className="text-note mt-1" style={{ color: U.textMuted }}>{note}</p>}
     </div>
   )
@@ -2464,6 +2489,7 @@ function PictureField<T extends string>({ label, value, options, picture, shown,
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null), button = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null)
   const listId = useId(), current = options.find(o => o.value === value)!
+  const [name, aside] = current.hint ? [current.label, current.hint] : current.label.replace(')', '').split(' (') // «Natural (cada una distinta)» en dos líneas
   const close = () => { setOpen(false); button.current?.focus({ preventScroll: true }) }
 
   useEffect(() => {
@@ -2487,15 +2513,15 @@ function PictureField<T extends string>({ label, value, options, picture, shown,
   }
   return (
     <div ref={root} className="mb-2.5" onKeyDown={onKeyDown}>
-      <span className="text-note block mb-1" style={{ color: U.textFaint }}>{label}</span>
+      <span className="text-note block mb-1" style={{ color: U.textMuted }}>{label}</span>
       <button ref={button} type="button" role="combobox" aria-label={label} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
         data-value={value} onClick={() => setOpen(o => !o)}
-        className="w-full flex items-center gap-2 text-left rounded-md px-2 py-1 border"
-        style={{ background: U.selectBg, borderColor: open ? U.accent : U.inputBorder, color: U.inputText }}>
-        <span className="block flex-shrink-0" style={{ width: 68 }}><Thumb picture={picture(shown ?? value)} /></span>
-        <span className="flex-1 min-w-0 text-ui leading-tight">
-          {current.label}
-          {current.hint && <span className="text-note block mt-0.5" style={{ color: U.textMuted }}>{current.hint}</span>}
+        className="w-full flex items-center gap-2.5 text-left rounded-lg px-2 py-1.5"
+        style={{ background: 'var(--field)', boxShadow: open ? `inset 0 0 0 1.5px ${U.accent}` : undefined, color: U.inputText }}>
+        <span className="block flex-shrink-0" style={{ width: 76 }}><Thumb picture={picture(shown ?? value)} /></span>
+        <span className="flex-1 min-w-0 text-ui font-semibold leading-tight">
+          {name}
+          {aside && <span className="text-note font-normal leading-tight block mt-0.5" style={{ color: U.textMuted }}>{aside[0].toUpperCase() + aside.slice(1)}</span>}
         </span>
         <ChevronDown size={16} aria-hidden="true" className="shrink-0 transition-transform" style={{ color: U.textMuted, transform: open ? 'rotate(180deg)' : undefined }} />
       </button>
@@ -2506,10 +2532,10 @@ function PictureField<T extends string>({ label, value, options, picture, shown,
             return (
               <button key={o.value} type="button" role="option" aria-selected={selected} data-value={o.value}
                 onClick={() => { onChange(o.value); close() }}
-                className="rounded-md border-2 py-1 px-0.5 text-left flex flex-col transition-opacity hover:opacity-80"
-                style={{ background: selected ? U.segActiveBg : U.selectBg, borderColor: selected ? U.accent : U.inputBorder, color: U.inputText }}>
+                className="rounded-lg py-1.5 px-1.5 text-left flex flex-col transition-opacity hover:opacity-80"
+                style={{ background: 'var(--field)', boxShadow: selected ? `inset 0 0 0 2px ${U.accent}` : undefined, color: U.inputText }}>
                 <Thumb picture={picture(o.value)} />
-                <span data-name className="text-note leading-tight mt-1 block">{o.label}</span>
+                <span data-name className="text-note font-semibold leading-tight mt-1 block">{o.label}</span>
                 {o.hint && <span className="text-note leading-tight mt-0.5 block" style={{ color: U.textMuted }}>{o.hint}</span>}
               </button>
             )
@@ -2574,14 +2600,14 @@ function CyclingField({ value: c, onChange, duration, varAmp }: {
         Alterna períodos de reposo fetal (variabilidad baja) y de actividad (la variabilidad elegida).
       </p>
       {c && (
-        <div className="p-3 pb-1 rounded-xl border" style={{ background: U.editBg, borderColor: U.editBorder }}>
+        <div className="-mx-3.5 px-3.5 pt-3 pb-1 mb-4 border-y" style={{ background: U.cardBg, borderColor: U.border }}>
           <Slider label="Primer reposo" value={c.start}  min={0} max={duration} unit="min" onChange={set('start')} />
           <Slider label="Reposo"        value={c.rest}   min={5} max={90} jump={5} unit="min" onChange={set('rest')} />
           <Slider label="Actividad"     value={c.active} min={5} max={90} jump={5} unit="min" onChange={set('active')} />
           <Slider label="Variabilidad en reposo" value={c.restVar} min={0} max={10} step={0.5} unit="lpm" color={U.fhr}
             note={varLabel(c.restVar)} onChange={set('restVar')} />
           <p className="text-note mb-2" style={{ color: U.textMuted }}>
-            {periods.length ? `Reposo en: ${periods.map(([a, b]) => `min ${a} a ${b}`).join(' · ')}` : 'El trazado termina antes del primer reposo.'}
+            {periods.length ? `Reposo en: ${periods.map(([a, b]) => `min ${comma(a)} a ${comma(b)}`).join(', ')}` : 'El trazado termina antes del primer reposo.'}
           </p>
           {varAmp <= c.restVar && (
             <Warning>No hay variabilidad mayor que la de reposo: el cycling no se va a notar.</Warning>
@@ -2697,30 +2723,104 @@ function Warning({ children }: { children: React.ReactNode }) {
   return <p className="text-note flex gap-1.5 my-2" style={{ color: U.warn }}><TriangleAlert size={15} className="shrink-0 mt-0.5" /> {children}</p>
 }
 
-// ── Tarjeta de un evento ──────────────────────────────────
-// Abierta muestra sus controles; cerrada, una línea con sus valores. En cada lista hay una sola abierta.
+// ── Silueta de un evento ──────────────────────────────────
+// La dibuja el mismo motor, con el evento solo y sin variabilidad. Todas van a la misma escala, para compararlas en la lista.
+const OUTLINE_W = 58, OUTLINE_H = 34
+function outlineOf(kind: ElementKind, el: Decel | Accel | Contraction, engine: number, seed: number) {
+  const [t0, t1] = elementSpan(kind, el), from = Math.max(0, Math.floor(t0 * 60) - 60), to = Math.ceil(t1 * 60) + 60
+  const config: CTGConfig = {
+    duration: to / 60 + 1, activeSegTime: -1, activeTocoSegTime: -1, paper: true, engine, seed,
+    decels: kind === 'decel' ? [el as Decel] : [], accels: kind === 'accel' ? [el as Accel] : [], contractions: kind === 'contr' ? [el as Contraction] : [],
+    segments: [{ id: 0, time: 0, baseline: 140, varAmp: 0, stv: 0.35, artifact: 0 }],
+    tocoSegments: [{ id: 0, time: 0, tone: 0, noise: 0, artifact: 0 }],
+  }
+  // Lo que aporta el evento: el trazado con él menos el trazado sin él.
+  const fhr = fhrSampler(config), still = fhrSampler({ ...config, decels: [], accels: [] }), toco = tocoSampler(config)
+  const all = Array.from({ length: to - from + 1 }, (_, i) => {
+    const x = from + i
+    return kind === 'contr' ? toco(x / 60, x).v : fhr(x / 60, x)! - still(x / 60, x)!
+  })
+  const seen = all.map((v, i) => Math.abs(v) > 0.8 ? i : -1).filter(i => i >= 0)
+  const values = all.slice(Math.max(0, (seen[0] ?? 1) - 1), (seen[seen.length - 1] ?? 1) + 2) // solo donde se aparta de la basal
+  const top = Math.max(0, ...values), low = Math.min(0, ...values)
+  const sx = Math.min(0.44, OUTLINE_W / values.length), sy = Math.min(kind === 'contr' ? 0.34 : 0.5, (OUTLINE_H - 2) / (top - low || 1))
+  const base = kind === 'decel' ? top * sy + 1 : OUTLINE_H - 1, left = (OUTLINE_W - (values.length - 1) * sx) / 2
+  const line = values.map((v, i) => `L${(left + i * sx).toFixed(1)} ${(base - v * sy).toFixed(1)}`).join('')
+  return { base, path: `M${left.toFixed(1)} ${base}${line}L${(OUTLINE_W - left).toFixed(1)} ${base}Z` }
+}
+function Outline({ kind, el, engine, seed, name }: { kind: ElementKind; el: Decel | Accel | Contraction; engine: number; seed: number; name: string }) {
+  const U = useUI(), color = kind === 'contr' ? U.toco : U.fhr
+  const { base, path } = useMemo(() => outlineOf(kind, el, engine, seed), [kind, el, engine, seed])
+  return (
+    <svg width={OUTLINE_W} height={OUTLINE_H} viewBox={`0 0 ${OUTLINE_W} ${OUTLINE_H}`} role="img" aria-label={`Forma: ${name}`} className="shrink-0 overflow-visible">
+      <path d={`M0 ${base}H${OUTLINE_W}`} stroke={U.borderStrong} />
+      <path d={path} fill={color} fillOpacity={0.2} stroke={color} strokeWidth={1.4} strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+// ── Fila de un evento ─────────────────────────────────────
+// Abierta muestra sus controles; cerrada, sus valores y su silueta. En cada lista hay una sola abierta.
 interface CardProps {
   open: boolean; selected: boolean; traceDuration: number
   onSelect: () => void; onRemove: () => void; onDuplicate?: () => void
 }
-function EventCard({ id, title, summary, open, selected, onSelect, onRemove, onDuplicate, children }: Omit<CardProps, 'traceDuration'> & {
-  id: string; title: string; summary: string; children: React.ReactNode
+function EventCard({ kind, index, title, details, outline, open, selected, onSelect, onRemove, onDuplicate, children }: Omit<CardProps, 'traceDuration'> & {
+  kind: ElementKind; index: number; title: string; details: string[]; outline: React.ReactNode; children: React.ReactNode
 }) {
   const U = useUI()
+  // El número va marcado cuando el evento está señalado en el trazado.
+  const number = (
+    <span className="text-note font-semibold shrink-0 rounded-sm text-center" style={{ minWidth: 20, marginLeft: -4, background: selected ? U.accent : undefined, color: selected ? U.onPrimary : U.textMuted }}>{index + 1}</span>
+  )
   return (
-    <div data-card={id} onClick={onSelect}
-      className={`rounded-lg px-3 mb-2 border transition-colors ${open ? 'pt-1.5 pb-1' : 'pt-1 pb-2 cursor-pointer'}`}
-      style={{ background: open ? U.cardBg : U.segInactiveBg, borderColor: selected ? U.accent : U.borderStrong, boxShadow: selected ? `inset 0 0 0 1px ${U.accent}` : undefined }}>
-      <div className="flex items-center justify-between">
-        <button type="button" aria-expanded={open} className="title text-ui flex-1 text-left" style={{ color: U.headerText }}>{title}</button>
-        <div className="flex items-center -mr-1.5">
-          {onDuplicate && <IconButton icon={Copy} label="Duplicar" onClick={onDuplicate} />}
-          <IconButton icon={X} label="Quitar" onClick={onRemove} />
+    <div data-card={`${kind}-${index}`} onClick={onSelect}
+      className={`-mx-3.5 px-3.5 border-t ${open ? 'relative pt-2 pb-1.5' : 'py-2.5 flex items-center gap-2 cursor-pointer transition-colors'}`}
+      style={{ borderColor: U.border, background: open ? U.cardBg : undefined, boxShadow: open ? OPEN_SHADOW : undefined, '--field': open ? U.fieldOnCard : undefined } as React.CSSProperties}>
+      {open ? <>
+        <div className="flex items-center gap-2">
+          {number}
+          <button type="button" aria-expanded={true} className="title text-lead leading-tight flex-1 text-left" style={{ color: U.headerText }}>{title}</button>
+          <span className="flex items-center -mr-1.5">
+            {onDuplicate && <IconButton icon={Copy} label="Duplicar" onClick={onDuplicate} />}
+            <IconButton icon={X} label="Quitar" onClick={onRemove} />
+          </span>
         </div>
+        <div className="mt-1.5">{children}</div>
+      </> : <>
+        <span className="self-start mt-px flex">{number}</span>
+        <span className="flex-1 min-w-0">
+          <button type="button" aria-expanded={false} className="text-ui font-semibold leading-tight text-left block" style={{ color: U.headerText }}>{title}</button>
+          <span className="text-note tight flex flex-wrap gap-x-[7px] mt-0.5" style={{ color: U.textMuted }}>{details.map((d, i) => <span key={i} className="whitespace-nowrap">{d}</span>)}</span>
+        </span>
+        {outline}
+      </>}
+    </div>
+  )
+}
+
+// ── Fila de un tramo (FCF o TOCO) ─────────────────────────
+function SegmentRow({ time, active, onSelect, onRemove, children }: { time: number; active: boolean; onSelect: () => void; onRemove: () => void; children: React.ReactNode }) {
+  const U = useUI()
+  return (
+    <div onClick={onSelect} className="-mx-3.5 px-3.5 py-2 border-t cursor-pointer transition-colors" style={{ borderColor: U.border, background: active ? U.cardBg : undefined }}>
+      <div className="flex items-center justify-between">
+        <button type="button" aria-pressed={active} className={`text-ui text-left ${active ? 'title' : 'font-semibold'}`} style={{ color: U.headerText }}>
+          {time === 0 ? 'Inicio' : `Desde el minuto ${comma(time)}`}
+        </button>
+        {time !== 0 && <span className="-my-1 -mr-1.5"><IconButton icon={X} label="Quitar tramo" onClick={onRemove} /></span>}
       </div>
-      {open
-        ? <div className="mt-2">{children}</div>
-        : <p className="text-note mt-0.5" style={{ color: U.textMuted }}>{summary.split(' · ').map((part, i) => <span key={i}>{i > 0 && ' · '}<span className="whitespace-nowrap">{part}</span></span>)}</p>}
+      <div className="text-note flex gap-x-2.5 flex-wrap whitespace-nowrap" style={{ color: U.textMuted }}>{children}</div>
+    </div>
+  )
+}
+// Controles del tramo elegido, a todo el ancho del panel.
+function SegmentEditor({ time, children }: { time: number; children: React.ReactNode }) {
+  const U = useUI()
+  return (
+    <div className="-mx-3.5 px-3.5 pt-3 pb-1.5 mb-6 border-t relative" style={{ background: U.cardBg, borderColor: U.border, boxShadow: OPEN_SHADOW }}>
+      <p className="title text-lead mb-2.5" style={{ color: U.headerText }}>{time === 0 ? 'Desde el inicio' : `Desde el minuto ${comma(time)}`}</p>
+      {children}
     </div>
   )
 }
@@ -2742,8 +2842,9 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
     onChange({ ...decel, onset: undefined, recovery: undefined, innerVar: undefined, type: newType, ...defaults, shape: keepShape(newType, decel.shape) })
   }
   return (
-    <EventCard {...card} id={`decel-${index}`} title={`Desacel. #${index + 1}`}
-      summary={`${DECEL_SHORT_NAME[decel.type]} · min ${round2(decel.time)} · ${round2(decel.depth)} lpm · ${round2(decel.duration)} s${engine === ENGINE ? ` · ${shortShapeName(shapes, shape)}` : ''}`}>
+    <EventCard {...card} kind="decel" index={index} title={DECEL_SHORT_NAME[decel.type]}
+      details={[`min ${comma(decel.time)}`, `${comma(decel.depth)} lpm`, `${comma(decel.duration)} s`]}
+      outline={<Outline kind="decel" el={decel} engine={engine} seed={seed} name={shortShapeName(shapes, shape)} />}>
       <PictureField label="Tipo" value={decel.type} options={DECEL_TYPE_OPTIONS} picture={typePicture} onChange={changeType} />
       <ShapeField shape={decel.shape} drawn={shape} options={shapes} picture={decelPicture(decel.type)} engine={engine} uniform={gradual}
         onChange={v => onChange({ ...decel, shape: v, variant: decel.variant ?? index })} />
@@ -2779,7 +2880,7 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
               <Slider
                 label="Caída (onset→nadir)" value={onset}
                 min={2} max={29} step={1} unit="s"
-                note={!ownRise && fall < onset - 0.5 ? `en el dibujo: ${Math.round(fall)} s` : 'abrupta: <30s'}
+                note={!ownRise && fall < onset - 0.5 ? `en el dibujo: ${Math.round(fall)} s` : 'abrupta: <30 s'}
                 onChange={v => onChange({ ...decel, onset: v })}
               />
             )}
@@ -2787,7 +2888,7 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
               <Slider
                 label="Recuperación (nadir→basal)" value={recovery}
                 min={3} max={45} step={1} unit="s"
-                note={recovery > 30 ? 'sin límite (>30s ok)' : undefined}
+                note={recovery > 30 ? 'sin límite: >30 s es válido' : undefined}
                 onChange={v => onChange({ ...decel, recovery: v })}
               />
             ) : (
@@ -2825,8 +2926,9 @@ function AccelCard({ accel, index, engine, seed, onChange, ...card }: CardProps 
   const U = useUI()
   const shape = drawnAccelShape(accel, seed)
   return (
-    <EventCard {...card} id={`accel-${index}`} title={`Acel. #${index + 1}`}
-      summary={`min ${round2(accel.time)} · ${round2(accel.amplitude)} lpm · ${round2(accel.duration)} s${engine === ENGINE ? ` · ${shortShapeName(ACCEL_SHAPES, shape)}` : ''}`}>
+    <EventCard {...card} kind="accel" index={index} title="Aceleración"
+      details={[`min ${comma(accel.time)}`, `${comma(accel.amplitude)} lpm`, `${comma(accel.duration)} s`]}
+      outline={<Outline kind="accel" el={accel} engine={engine} seed={seed} name={shortShapeName(ACCEL_SHAPES, shape)} />}>
       <ShapeField shape={accel.shape} drawn={shape} options={ACCEL_SHAPES} picture={accelPicture} engine={engine}
         onChange={v => onChange({ ...accel, shape: v, variant: accel.variant ?? index })} />
       <Slider label="Inicio"   value={accel.time}      min={0}  max={card.traceDuration} step={0.1} unit="min" onChange={v => onChange({ ...accel, time: v })} />
@@ -2837,14 +2939,15 @@ function AccelCard({ accel, index, engine, seed, onChange, ...card }: CardProps 
 }
 
 // ── ContractionCard ───────────────────────────────────────
-function ContractionCard({ c, index, onChange, ...card }: CardProps & {
-  c: Contraction; index: number; onChange: (c: Contraction) => void
+function ContractionCard({ c, index, engine, seed, onChange, ...card }: CardProps & {
+  c: Contraction; index: number; engine: number; seed: number; onChange: (c: Contraction) => void
 }) {
   const U = useUI()
   const shape = c.shape ?? 'bell'
   return (
-    <EventCard {...card} id={`contr-${index}`} title={`Contracción #${index + 1}`}
-      summary={`min ${round2(c.time)} · ${round2(c.duration)} min · ${round2(c.amplitude)} mmHg · ${CONTR_SHAPES.find(o => o.value === shape)!.label.split(' (')[0]}`}>
+    <EventCard {...card} kind="contr" index={index} title="Contracción"
+      details={[`min ${comma(c.time)}`, `${comma(c.amplitude)} mmHg`, `${comma(c.duration)} min`]}
+      outline={<Outline kind="contr" el={c} engine={engine} seed={seed} name={CONTR_SHAPES.find(o => o.value === shape)!.label.split(' (')[0]} />}>
       <PictureField label="Forma" value={shape} options={CONTR_SHAPES} picture={contrPicture} onChange={v => onChange({ ...c, shape: v })} />
       <Slider label="Acmé"       value={c.time}      min={0}   max={card.traceDuration} step={0.1} unit="min" onChange={v => onChange({ ...c, time: v })} />
       <Slider label="Duración"   value={c.duration}  min={0.2} max={2.5} typedMax={10} step={0.05} jump={0.1} unit="min" onChange={v => onChange({ ...c, duration: v })} />
@@ -2881,8 +2984,35 @@ function YAxis({ paper }: { paper: boolean }) {
         position: 'absolute', top: TOCO_BOTTOM - 10, left: 0, width: AXIS_W - 4,
         textAlign: 'right', fontSize: 7, color: uaC, fontWeight: 'bold'
       }}>mmHg</div>
+      {/* Sombra del panel sobre el papel que sale de él */}
+      <div style={{ position: 'absolute', inset: '0 auto 0 0', width: 26, background: 'linear-gradient(90deg, rgba(18,30,54,0.32), transparent)' }} />
     </div>
   )
+}
+
+// Puntos de pantalla por píxel; cambia al mover la ventana a otra pantalla o al usar el zoom.
+function usePixelRatio() {
+  const [ratio, setRatio] = useState(window.devicePixelRatio || 1)
+  useEffect(() => {
+    const media = window.matchMedia(`(resolution: ${ratio}dppx)`), update = () => setRatio(window.devicePixelRatio || 1)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [ratio])
+  return ratio
+}
+
+// Papel en blanco a continuación del trazado, para que la cinta llegue siempre al borde de la ventana.
+function BlankPaper({ from, width, paper, ratio }: { from: number; width: number; paper: boolean; ratio: number }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const canvas = ref.current!, ctx = canvas.getContext('2d')!, x0 = from * PX_PER_MIN, th = theme(paper), k = Math.max(1, ratio)
+    canvas.width = Math.round(width * k); canvas.height = Math.round(CANVAS_H * k)
+    ctx.scale(canvas.width / width, canvas.height / CANVAS_H)
+    ctx.fillStyle = th.bg; ctx.fillRect(0, 0, width, CANVAS_H)
+    ctx.translate(-x0, 0)
+    drawPaper(ctx, th, x0, x0 + width, from, from + width / PX_PER_MIN + 1, 1)
+  }, [from, width, paper, ratio])
+  return <canvas ref={ref} aria-hidden="true" style={{ display: 'block', width, height: CANVAS_H, cursor: 'default' }} />
 }
 
 // ── Portada: la cinta de papel ────────────────────────────
@@ -3857,6 +3987,14 @@ function Editor() {
   const [selection, setSelection] = useState<Selection | null>(null)
   const [hover, setHover] = useState<{ x: number; y: number; text: string; onElement: boolean } | null>(null)
   const canvasScrollRef = useRef<HTMLDivElement>(null)
+  const ratio = usePixelRatio()
+  const [room, setRoom] = useState(0) // ancho visible para el papel
+  useEffect(() => {
+    const watch = new ResizeObserver(([box]) => setRoom(Math.floor(box.contentRect.width)))
+    watch.observe(canvasScrollRef.current!)
+    return () => watch.disconnect()
+  }, [])
+  const blank = room - AXIS_W - Math.round(duration * PX_PER_MIN) // papel que sobra a la derecha del trazado
 
   // Tarjeta abierta en cada lista (las demás se ven resumidas en una línea).
   const [openCards, setOpenCards] = useState(FIRST_CARDS)
@@ -3911,8 +4049,8 @@ function Editor() {
       paper,
       tocoSegments, activeTocoSegTime: activeTocoSeg?.time ?? 0,
       highlight, engine, seed, cycling,
-    })
-  }, [segments, accels, duration, decels, contractions, activeSegId, paper, tocoSegments, activeTocoSegId, highlight, engine, seed, cycling])
+    }, ratio)
+  }, [segments, accels, duration, decels, contractions, activeSegId, paper, tocoSegments, activeTocoSegId, highlight, engine, seed, cycling, ratio])
 
   const showProposal = (params: AssistedParams, v: number) => {
     const proposal = generateAssistedProposal(params, v)
@@ -3977,10 +4115,10 @@ function Editor() {
     const pos = { x: ev.clientX - wrap.left, y: ev.clientY - wrap.top }
     if (!inside || t < 0 || t > duration) { setHover(null); return }
     const tramo = tramoAt(t, zone)
-    if (tramo) { setHover({ ...pos, onElement: true, text: `Tramo ${zone === 'fhr' ? 'FCF' : 'TOCO'} desde min ${tramo.time.toFixed(1)} · clic para editar` }); return }
+    if (tramo) { setHover({ ...pos, onElement: true, text: `Tramo ${zone === 'fhr' ? 'FCF' : 'TOCO'} desde el minuto ${comma(tramo.time)}: clic para editar` }); return }
     const hit = hitTestElement(t, zone, decels, accels, contractions)
     setHover(hit
-      ? { ...pos, onElement: true, text: `${elementLabel(hit.kind, hit.index, decels)} · clic para editar` }
+      ? { ...pos, onElement: true, text: `${elementLabel(hit.kind, hit.index, decels)}: clic para editar` }
       : { ...pos, onElement: false, text: 'Doble clic: nuevo tramo' })
   }
 
@@ -4106,7 +4244,6 @@ function Editor() {
 
   return (
     <UICtx.Provider value={U}>
-    <style>{RANGE_CSS}</style>
     {cover !== 'gone' && (
       <Cover leaving={cover === 'leaving'}>
         {saved ? (
@@ -4128,7 +4265,8 @@ function Editor() {
     <div className="flex h-screen overflow-hidden" style={{ background: STAGE }}>
 
       {/* ── SIDEBAR ── */}
-      <div className="w-68 shrink-0 flex flex-col overflow-y-auto relative z-10" style={{ width: 272, background: U.panelBg, boxShadow: '6px 0 22px rgba(4,14,32,0.45)' }}>
+      <div className="shrink-0 relative z-10" style={{ width: 280, paddingRight: 8, background: U.edge, boxShadow: `inset -8px 0 0 ${U.edge}, 6px 0 22px rgba(4,14,32,0.45)` }}>
+      <div className="thin-scroll h-full flex flex-col overflow-y-auto border-r" style={{ background: U.panelBg, borderColor: U.edgeLine, '--bar': U.toggleOff, '--field': U.field } as React.CSSProperties}>
 
         {/* Header */}
         <div className="pl-3.5 pr-2 pt-3 pb-2 flex items-center justify-between">
@@ -4152,7 +4290,7 @@ function Editor() {
             ))}
           </div>
           {sidebarTab !== 'asistido' && (
-            <div className="grid gap-0.5 px-1.5 py-2 border-b" style={{ gridTemplateColumns: 'auto auto', borderColor: U.border }}>
+            <div className="grid gap-0.5 px-1.5 py-2 border-b" style={{ gridTemplateColumns: '116px 1fr', borderColor: U.border }}>
               {([
                 { key: 'trazado',       label: 'General',          count: null },
                 { key: 'contracciones', label: 'Contracciones',    count: contractions.length },
@@ -4163,11 +4301,11 @@ function Editor() {
                 return (
                   <button key={tab.key} onClick={() => setSidebarTab(tab.key)}
                     aria-pressed={on}
-                    className="rounded-lg px-2 py-1.5 text-note font-semibold text-left transition-colors whitespace-nowrap"
+                    className={`rounded-lg px-2 py-1.5 text-ui tab text-left transition-colors whitespace-nowrap ${on ? 'font-semibold' : ''}`}
                     style={{ background: on ? U.accent : 'transparent', color: on ? U.onPrimary : U.text }}
                   >
                     {tab.label}
-                    {tab.count !== null && <span className="font-normal ml-1.5">{tab.count}</span>}
+                    {tab.count !== null && <span className="ml-1.5" style={{ opacity: 0.75 }}>{tab.count}</span>}
                   </button>
                 )
               })}
@@ -4229,47 +4367,18 @@ function Editor() {
             <CyclingField value={cycling} onChange={setCycling} duration={duration} varAmp={Math.max(...segments.map(s => s.varAmp))} />
 
             <SectionTitle>Tramos FCF ({segments.length})</SectionTitle>
-            <p className="text-note -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona FCF del trazado para iniciar un tramo nuevo</p>
+            <p className="text-note -mt-1 mb-2.5" style={{ color: U.textFaint }}>Haz doble clic en la zona FCF del trazado para iniciar un tramo nuevo</p>
 
             {segments.map(seg => (
-              <div
-                key={seg.id}
-                onClick={() => setActiveSegId(seg.id)}
-                className="px-3 py-2 rounded-lg mb-1.5 cursor-pointer border transition-all"
-                style={{
-                  borderColor: seg.id === activeSegId ? U.segActiveBorder : U.segInactiveBorder,
-                  background:  seg.id === activeSegId ? U.segActiveBg : U.segInactiveBg
-                }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-ui font-semibold" style={{ color: seg.id === activeSegId ? U.accentActive : U.text }}>
-                    {seg.time === 0 ? 'Inicio (min 0)' : `Desde min ${seg.time.toFixed(1)}`}
-                  </span>
-                  {seg.id !== 0 && (
-                    <IconButton icon={X} label="Quitar tramo" onClick={() => removeSeg(seg.id)} />
-                  )}
-                </div>
-                <div className="flex gap-x-2.5 mt-1 flex-wrap whitespace-nowrap">
-                  <span className="text-note" style={{ color: U.fhrText }}>FCF {seg.baseline} lpm</span>
-                  <span className="text-note" style={{ color: U.textMuted }}>
-                    Var. {seg.varAmp} lpm · {varLabel(seg.varAmp)}
-                  </span>
-                  {(seg.artifact ?? 0) > 0 && (
-                    <span className="text-note" style={{ color: U.textMuted }}>Artef. {seg.artifact}%</span>
-                  )}
-                </div>
-              </div>
+              <SegmentRow key={seg.id} time={seg.time} active={seg.id === activeSegId} onSelect={() => setActiveSegId(seg.id)} onRemove={() => removeSeg(seg.id)}>
+                <span style={{ color: U.fhrText }}>FCF {comma(seg.baseline)} lpm</span>
+                <span>Var. {comma(seg.varAmp)} lpm, {varLabel(seg.varAmp).toLowerCase()}</span>
+                {(seg.artifact ?? 0) > 0 && <span>Artef. {seg.artifact}%</span>}
+              </SegmentRow>
             ))}
 
-            {/* Active segment sliders */}
             {activeSeg && (
-              <div className="mt-3 p-3 rounded-xl border" style={{
-                background: U.editBg,
-                borderColor: U.editBorder
-              }}>
-                <p className="title text-ui mb-3" style={{ color: U.headerText }}>
-                  {activeSeg.time === 0 ? 'Editando: inicio' : `Editando: desde min ${activeSeg.time.toFixed(1)}`}
-                </p>
+              <SegmentEditor time={activeSeg.time}>
                 <Slider
                   label="FCF Basal" value={activeSeg.baseline}
                   min={60} max={210} jump={5} unit="lpm" color={U.fhr}
@@ -4296,16 +4405,16 @@ function Editor() {
                   note={(activeSeg.artifact ?? 0) === 0 ? 'Limpio' : (activeSeg.artifact ?? 0) <= 30 ? 'Leve' : (activeSeg.artifact ?? 0) <= 60 ? 'Moderado' : (activeSeg.artifact ?? 0) < 100 ? 'Marcado' : 'Casi ilegible'}
                   onChange={v => updateSeg('artifact', v)}
                 />
-              </div>
+              </SegmentEditor>
             )}
           </div>
         )}
 
         {/* ── Aceleraciones tab ── */}
         {sidebarTab === 'accels' && (
-          <div className="flex-1 px-3.5 py-3">
+          <div className="flex-1 px-3.5 pb-3 -mt-px">
             {accels.length === 0 && (
-              <p className="text-note mb-2" style={{ color: U.textFaint }}>Aceleración: subida ≥ 15 lpm sobre la basal durante ≥ 15 s (feto de término).</p>
+              <p className="text-note pt-3" style={{ color: U.textFaint }}>Aceleración: subida ≥ 15 lpm sobre la basal durante ≥ 15 s (feto de término).</p>
             )}
             {accels.map((a, i) => (
               <AccelCard
@@ -4325,7 +4434,7 @@ function Editor() {
                   return [...a, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: ACCEL_DEFAULT_DURATION, ...newShape(a) }]
                 })
               }}
-              className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-70 mt-1"
+              className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-70 mt-3.5"
               style={{ borderColor: U.borderStrong, background: U.cardBg, color: U.exportSecondaryText }}
             ><Plus size={16} /> Agregar aceleración</button>
           </div>
@@ -4333,7 +4442,7 @@ function Editor() {
 
         {/* ── Desaceleraciones tab ── */}
         {sidebarTab === 'decels' && (
-          <div className="flex-1 px-3.5 py-3">
+          <div className="flex-1 px-3.5 pb-3 -mt-px">
             {decels.map((d, i) => (
               <DecelCard
                 key={i} decel={d} index={i} decels={decels} contractions={contractions} segments={segments} engine={engine} seed={seed} traceDuration={duration}
@@ -4365,7 +4474,7 @@ function Editor() {
                   return [...d, { ...blankDecel('variable', nextTime), onset: 8, recovery: defaultRecovery('variable', engine), ...newShape(d) }]
                 })
               }}
-              className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-70 mt-1"
+              className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-70 mt-3.5"
               style={{ borderColor: U.borderStrong, background: U.cardBg, color: U.exportSecondaryText }}
             ><Plus size={16} /> Agregar desaceleración</button>
           </div>
@@ -4374,40 +4483,19 @@ function Editor() {
         {/* ── Contracciones tab ── */}
         {sidebarTab === 'contracciones' && (
           <div className="flex-1 px-3.5 py-3">
-            <SectionTitle>Motor TOCO · tramos ({tocoSegments.length})</SectionTitle>
-            <p className="text-note -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona TOCO del trazado para iniciar un tramo nuevo</p>
+            <SectionTitle>Tramos TOCO ({tocoSegments.length})</SectionTitle>
+            <p className="text-note -mt-1 mb-2.5" style={{ color: U.textFaint }}>Haz doble clic en la zona TOCO del trazado para iniciar un tramo nuevo</p>
 
             {tocoSegments.map(seg => (
-              <div
-                key={seg.id}
-                onClick={() => setActiveTocoSegId(seg.id)}
-                className="px-3 py-2 rounded-lg mb-1.5 cursor-pointer border transition-all"
-                style={{
-                  borderColor: seg.id === activeTocoSegId ? U.segActiveBorder : U.segInactiveBorder,
-                  background:  seg.id === activeTocoSegId ? U.segActiveBg : U.segInactiveBg
-                }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-ui font-semibold" style={{ color: seg.id === activeTocoSegId ? U.accentActive : U.text }}>
-                    {seg.time === 0 ? 'Inicio (min 0)' : `Desde min ${seg.time.toFixed(1)}`}
-                  </span>
-                  {seg.id !== 0 && (
-                    <IconButton icon={X} label="Quitar tramo" onClick={() => removeTocoSeg(seg.id)} />
-                  )}
-                </div>
-                <div className="flex gap-x-2.5 mt-1 flex-wrap whitespace-nowrap">
-                  <span className="text-note" style={{ color: U.tocoText }}>Tono {seg.tone} mmHg</span>
-                  <span className="text-note" style={{ color: U.textFaint }}>Ruido {seg.noise}%</span>
-                  <span className="text-note" style={{ color: U.textFaint }}>Artef. {seg.artifact}%</span>
-                </div>
-              </div>
+              <SegmentRow key={seg.id} time={seg.time} active={seg.id === activeTocoSegId} onSelect={() => setActiveTocoSegId(seg.id)} onRemove={() => removeTocoSeg(seg.id)}>
+                <span style={{ color: U.tocoText }}>Tono {comma(seg.tone)} mmHg</span>
+                <span>Ruido {seg.noise}%</span>
+                <span>Artef. {seg.artifact}%</span>
+              </SegmentRow>
             ))}
 
             {activeTocoSeg && (
-              <div className="mt-3 p-3 rounded-xl border" style={{ background: U.editBg, borderColor: U.editBorder }}>
-                <p className="title text-ui mb-3" style={{ color: U.headerText }}>
-                  {activeTocoSeg.time === 0 ? 'Editando: inicio' : `Editando: desde min ${activeTocoSeg.time.toFixed(1)}`}
-                </p>
+              <SegmentEditor time={activeTocoSeg.time}>
                 <Slider
                   label="Tono uterino (basal)" value={activeTocoSeg.tone}
                   min={0} max={30} step={1} unit="mmHg" color={U.toco}
@@ -4426,13 +4514,13 @@ function Editor() {
                   note={activeTocoSeg.artifact === 0 ? 'Limpio' : activeTocoSeg.artifact <= 40 ? 'Leve' : activeTocoSeg.artifact <= 70 ? 'Moderado' : activeTocoSeg.artifact < 100 ? 'Marcado' : 'Casi ilegible'}
                   onChange={v => updateTocoSeg('artifact', v)}
                 />
-              </div>
+              </SegmentEditor>
             )}
 
             <SectionTitle>Contracciones ({contractions.length})</SectionTitle>
             {contractions.map((c, i) => (
               <ContractionCard
-                key={i} c={c} index={i} traceDuration={duration}
+                key={i} c={c} index={i} engine={engine} seed={seed} traceDuration={duration}
                 onChange={v => setContractions(prev => prev.map((x, j) => j === i ? v : x))}
                 onRemove={() => { setSelection(null); cardRemoved('contr', i); setContractions(prev => prev.filter((_, j) => j !== i)) }}
                 open={isOpen('contr', i)} selected={isSelected('contr', i)} onSelect={() => selectElement('contr', i, 'card')}
@@ -4453,7 +4541,7 @@ function Editor() {
                   return [...c, { time: Math.min(nextTime, duration - 0.5), duration: CONTR_DEFAULT_DURATION, amplitude: CONTR_DEFAULT_AMPLITUDE, shape: CONTR_DEFAULT_SHAPE }]
                 })
               }}
-              className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-70 mt-1"
+              className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-70 mt-3.5"
               style={{ borderColor: U.borderStrong, background: U.cardBg, color: U.exportSecondaryText }}
             ><Plus size={16} /> Agregar contracción</button>
           </div>
@@ -4461,11 +4549,6 @@ function Editor() {
 
         {/* Export */}
         <div className="px-3.5 py-3 border-t space-y-2" style={{ borderColor: U.borderStrong }}>
-          {caseName && (
-            <p className="text-note truncate" style={{ color: U.textFaint }} title={caseName}>
-              Caso: <b style={{ color: U.text }}>{caseName}</b>
-            </p>
-          )}
           <input
             ref={importInputRef} type="file" accept=".json,application/json" className="hidden"
             onChange={ev => {
@@ -4491,6 +4574,7 @@ function Editor() {
           </button>
         </div>
       </div>
+      </div>
 
       {/* ── CANVAS AREA ── */}
       <div className="flex-1 flex flex-col overflow-hidden">
@@ -4509,7 +4593,7 @@ function Editor() {
         </div>
 
         {/* Canvas */}
-        <div ref={canvasScrollRef} className="flex-1 overflow-auto">
+        <div ref={canvasScrollRef} className="thin-scroll flex-1 overflow-auto" style={{ '--bar': '#4d6f92' } as React.CSSProperties}>
           <div
             className="relative inline-flex items-start"
             style={{ background: paper ? '#fffdfa' : '#050816', boxShadow: SHADOW, cursor: hover?.onElement ? 'pointer' : 'crosshair' }}
@@ -4531,6 +4615,7 @@ function Editor() {
               ref={canvasRef}
               style={{ display: 'block' }}
             />
+            {blank > 0 && <BlankPaper from={duration} width={blank} paper={paper} ratio={ratio} />}
           </div>
         </div>
 
