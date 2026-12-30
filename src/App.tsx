@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useId, memo, createContext, useContext } from 'react'
 import {
   ArrowLeft, Check, ChevronDown, Copy, Download, FolderOpen, LogOut, Maximize, Minus, MonitorUp, Moon, Pause, Play, Plus, RefreshCw, RotateCcw,
   SkipForward, SlidersHorizontal, SquarePen, Sun, TriangleAlert, Wifi, WifiOff, X, type LucideIcon,
@@ -643,7 +643,7 @@ function caseFileName(name: string, ext: string) {
 
 // ── Selección de elementos en el trazado ──────────────────
 type ElementKind = 'decel' | 'accel' | 'contr'
-interface Selection { kind: ElementKind; index: number; source: 'trace' | 'card' }
+interface Selection { kind: ElementKind; index: number; source: 'trace' | 'card' | 'guide' }
 const FIRST_CARDS: Record<ElementKind, number> = { decel: 0, accel: 0, contr: 0 }
 const HIGHLIGHT_COLOR: Record<ElementKind, string> = {
   decel: 'rgba(15,143,168,0.14)', accel: 'rgba(15,143,168,0.14)', contr: 'rgba(217,140,36,0.18)',
@@ -2724,9 +2724,12 @@ function Warning({ children }: { children: React.ReactNode }) {
 }
 
 // ── Silueta de un evento ──────────────────────────────────
-// La dibuja el mismo motor, con el evento solo y sin variabilidad. Todas van a la misma escala, para compararlas en la lista.
-const OUTLINE_W = 58, OUTLINE_H = 34
-function outlineOf(kind: ElementKind, el: Decel | Accel | Contraction, engine: number, seed: number) {
+// Lo que un evento aporta al trazado, segundo a segundo (lpm o mmHg): la dibuja el mismo motor, sin variabilidad.
+interface Effect { from: number; values: number[] } // `from`: segundo del primer valor
+const effects = new WeakMap<object, Effect & { key: string }>() // los eventos no se modifican: al cambiar uno, se crea otro
+function effectOf(kind: ElementKind, el: Decel | Accel | Contraction, engine: number, seed: number): Effect {
+  const key = `${engine}/${seed}`, known = effects.get(el)
+  if (known?.key === key) return known
   const [t0, t1] = elementSpan(kind, el), from = Math.max(0, Math.floor(t0 * 60) - 60), to = Math.ceil(t1 * 60) + 60
   const config: CTGConfig = {
     duration: to / 60 + 1, activeSegTime: -1, activeTocoSegTime: -1, paper: true, engine, seed,
@@ -2734,14 +2737,22 @@ function outlineOf(kind: ElementKind, el: Decel | Accel | Contraction, engine: n
     segments: [{ id: 0, time: 0, baseline: 140, varAmp: 0, stv: 0.35, artifact: 0 }],
     tocoSegments: [{ id: 0, time: 0, tone: 0, noise: 0, artifact: 0 }],
   }
-  // Lo que aporta el evento: el trazado con él menos el trazado sin él.
+  // El trazado con el evento menos el trazado sin él.
   const fhr = fhrSampler(config), still = fhrSampler({ ...config, decels: [], accels: [] }), toco = tocoSampler(config)
   const all = Array.from({ length: to - from + 1 }, (_, i) => {
     const x = from + i
     return kind === 'contr' ? toco(x / 60, x).v : fhr(x / 60, x)! - still(x / 60, x)!
   })
   const seen = all.map((v, i) => Math.abs(v) > 0.8 ? i : -1).filter(i => i >= 0)
-  const values = all.slice(Math.max(0, (seen[0] ?? 1) - 1), (seen[seen.length - 1] ?? 1) + 2) // solo donde se aparta de la basal
+  const first = Math.max(0, (seen[0] ?? 1) - 1), effect = { key, from: from + first, values: all.slice(first, (seen[seen.length - 1] ?? 1) + 2) }
+  effects.set(el, effect)
+  return effect
+}
+
+// En la lista del panel, todas a la misma escala, para compararlas.
+const OUTLINE_W = 58, OUTLINE_H = 34
+function outlineOf(kind: ElementKind, el: Decel | Accel | Contraction, engine: number, seed: number) {
+  const { values } = effectOf(kind, el, engine, seed)
   const top = Math.max(0, ...values), low = Math.min(0, ...values)
   const sx = Math.min(0.44, OUTLINE_W / values.length), sy = Math.min(kind === 'contr' ? 0.34 : 0.5, (OUTLINE_H - 2) / (top - low || 1))
   const base = kind === 'decel' ? top * sy + 1 : OUTLINE_H - 1, left = (OUTLINE_W - (values.length - 1) * sx) / 2
@@ -2845,7 +2856,9 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
     <EventCard {...card} kind="decel" index={index} title={DECEL_SHORT_NAME[decel.type]}
       details={[`min ${comma(decel.time)}`, `${comma(decel.depth)} lpm`, `${comma(decel.duration)} s`]}
       outline={<Outline kind="decel" el={decel} engine={engine} seed={seed} name={shortShapeName(shapes, shape)} />}>
-      <PictureField label="Tipo" value={decel.type} options={DECEL_TYPE_OPTIONS} picture={typePicture} onChange={changeType} />
+      <PictureField label="Tipo" value={decel.type} picture={typePicture} onChange={changeType}
+        options={decel.type === 'variableComplicated' // solo existe en casos antiguos: se muestra, pero no se ofrece
+          ? [{ value: decel.type, label: DECEL_SHORT_NAME[decel.type] }, ...DECEL_TYPE_OPTIONS] : DECEL_TYPE_OPTIONS} />
       <ShapeField shape={decel.shape} drawn={shape} options={shapes} picture={decelPicture(decel.type)} engine={engine} uniform={gradual}
         onChange={v => onChange({ ...decel, shape: v, variant: decel.variant ?? index })} />
       <Slider label="Inicio"      value={decel.time}     min={0}  max={card.traceDuration} step={0.1} unit="min" onChange={v => onChange({ ...decel, time: v })} />
@@ -2989,6 +3002,187 @@ function YAxis({ paper }: { paper: boolean }) {
     </div>
   )
 }
+
+// ── Guía de eventos ───────────────────────────────────────
+// Bajo el papel y a su misma escala de tiempo: cada evento con su forma, su nombre y la medida que lo define.
+// Existe solo en el editor: los estudiantes nunca la ven.
+const GUIDE_NAMES: Record<Decel['type'], string[]> = { // del más largo al más corto, según el espacio que haya
+  variable: ['Barorreceptora simple', 'Barorreceptora', 'Barorr.'],
+  variableComplicated: ['Barorreceptora complicada', 'Barorr. complicada', 'Barorr.'],
+  variableComplicatedDuration: ['Barorreceptora complicada', 'Barorr. complicada', 'Barorr.'],
+  variableComplicatedDepth: ['Barorreceptora complicada', 'Barorr. complicada', 'Barorr.'],
+  variableComplicatedAmplitude: ['Barorreceptora complicada', 'Barorr. complicada', 'Barorr.'],
+  variableShoulders: ['Barorreceptora con hombros', 'Barorr. con hombros', 'Barorr.'],
+  late: ['Quimiorreceptora', 'Quimiorr.'], early: ['Precoz'], prolonged: ['Prolongada', 'Prolong.'],
+}
+const GUIDE = { line: '#4d6f92', mark: '#a9c1d6', text: '#c3d5e4', fhr: '#5cc6da', fhrOn: '#35b7ce', toco: '#f0ad4e', tocoOn: '#e9a13b' }
+const timeText = (seconds: number) => {
+  const s = Math.round(seconds), rest = s % 60
+  return s < 120 ? `${s} s` : `${Math.floor(s / 60)} min${rest ? ` ${rest} s` : ''}`
+}
+
+// Lo que se mide en cada desaceleración, en segundos del trazado. Quimiorreceptora y precoz: del acmé al nadir.
+// Barorreceptora: la caída hasta el nadir. Prolongada: cuánto dura. El nadir es el mismo que usa el motor.
+interface Measure { from: number; to: number; text: string; acme?: Contraction }
+function decelMeasure(d: Decel, contractions: Contraction[], engine: number, seed: number): Measure | null {
+  const start = d.time * 60
+  if (d.type === 'prolonged') return { from: start, to: start + d.duration, text: `Dura ${timeText(d.duration)}` }
+  if (d.type !== 'late' && d.type !== 'early') {
+    // El motor anterior usa siempre la caída elegida, sin acortarla.
+    const fall = engine === ENGINE ? decelTimes(d, drawnDecelShape(d, seed), seed).fall : Math.min(d.onset ?? (isComplicated(d.type) ? 10 : 8), 29)
+    return { from: start, to: start + fall, text: `Cae en ${timeText(fall)}` }
+  }
+  // Su contracción es la más cercana a donde debería estar el acmé, a no más de 1 min (igual que en la simulación).
+  const nadir = start + d.duration / 2, expected = nadir / 60 - (d.type === 'late' ? LATE_LAG_MIN : 0)
+  const time = nearest(contractions, expected)
+  if (Math.abs(time - expected) > 1) return null
+  const lag = Math.round(nadir - time * 60)
+  return { from: time * 60, to: nadir, acme: contractions.find(c => c.time === time), text: Math.abs(lag) <= 2 ? 'Coincide' : lag > 0 ? timeText(lag) : `${timeText(-lag)} antes` }
+}
+
+interface GuideProps {
+  decels: Decel[]; accels: Accel[]; contractions: Contraction[]; engine: number; seed: number; duration: number
+  width: number; room: number // `room`: alto libre bajo el papel
+  selected: { kind: ElementKind; index: number } | null
+  onSelect: (kind: ElementKind, index: number) => void; onAdd: (kind: ElementKind) => void
+}
+const letters = (s: string) => s.length * 6.6 // ancho de un texto de 13 px, con algo de holgura
+const fitting = (options: string[], space: number) => options.find(s => letters(s) <= space) ?? ''
+
+// De arriba abajo: nombres, formas, medidas y contracciones, cada cosa en su fila para que nada se tape.
+const EventGuide = memo(function EventGuide({ decels, accels, contractions, engine, seed, duration, width, room, selected, onSelect, onAdd }: GuideProps) {
+  const end = duration * 60, at = (seconds: number) => AXIS_W + seconds * PX_PER_MIN / 60 // la misma escala del papel
+  const events = useMemo(() => {
+    const shown = <T extends Decel | Accel | Contraction>(kind: ElementKind, list: T[]) => list
+      .map((el, index) => ({ kind, el, index, ...effectOf(kind, el, engine, seed) }))
+      .map(e => ({ ...e, up: Math.max(0, ...e.values), down: -Math.min(0, ...e.values) }))
+      .filter(e => e.from < end).sort((a, b) => a.from - b.from)
+    const D = shown('decel', decels), A = shown('accel', accels), C = shown('contr', contractions)
+
+    // Cada medida va en la primera fila donde no choque con la anterior; la que no cabe en ninguna se ve al elegirla.
+    const free = [0, 0]
+    const measures = new Map(D.map(e => {
+      const m = decelMeasure(e.el, contractions, engine, seed), text = m?.text ?? 'Sin contracción cerca', w = letters(text)
+      const [x1, x2] = m ? [at(m.from), at(m.to)] : [at(e.from), at(e.from)], after = m ? Math.max(x1, x2) + 8 : x1
+      const textX = after + w <= width ? after : m ? Math.min(x1, x2) - w - 4 : width - w // al final del papel, a la izquierda de la flecha
+      const row = m && m.to > end ? -1 : free.findIndex(x => Math.min(x1, x2, textX) > x)
+      if (row >= 0) free[row] = Math.max(x1, x2, textX + w) + 8
+      return [e.index, { ...m, text, x1, x2, textX, row, known: !!m }]
+    }))
+
+    // Nombres: el más largo que quepa antes del evento siguiente. Entre una aceleración y una desaceleración, manda la segunda.
+    const top = [...D, ...A].sort((a, b) => a.from - b.from || (a.kind === 'accel' ? -1 : 1))
+    let taken = 0
+    const names = new Map(top.map((e, i) => {
+      const x = e.kind === 'decel' ? Math.max(at(e.from), taken) : at(e.from)
+      const until = (next?: { from: number }) => (next ? at(next.from) : width + 8) - x - 10, space = until(top[i + 1])
+      const size = `+${comma((e.el as Accel).amplitude ?? 0)}`, number = String(e.index + 1)
+      const options = e.kind === 'decel' ? GUIDE_NAMES[(e.el as Decel).type].map(n => `${number} ${n}`) : []
+      const text = e.kind === 'accel' ? (x < taken ? '' : fitting([`${size} lpm`, size], space))
+        : fitting(options, space) || fitting(options.slice(-1), until(top.slice(i + 1).find(o => o.kind === 'decel'))) || number
+      if (text) taken = x + letters(text) + 6
+      return [e, { x, text, reach: Math.max(e.values.length, Math.min(letters(text), space + 8)) }] // `reach`: hasta dónde llega su zona de clic
+    }))
+    return { D, A, C, measures, names, rows: free[1] ? 2 : 1 }
+  }, [decels, accels, contractions, engine, seed, end, width])
+  const { D, A, C, measures, names, rows } = events, top = [...D, ...A]
+
+  // Alturas: las del papel; se achican todas por igual si no caben. En pantallas bajas no van los títulos.
+  const titled = room >= 252, max = (list: number[]) => Math.max(0, ...list)
+  const kFhr = fhrToPx(0) - fhrToPx(1), kToco = tocoToPx(0) - tocoToPx(1)
+  const natural = [max(top.map(e => e.up)) * kFhr, max(D.map(e => e.down)) * kFhr, max(C.map(e => e.up)) * kToco]
+  const fixed = (titled ? 162 : 94) + (rows - 1) * 17, total = natural[0] + natural[1] + natural[2]
+  const f = Math.min(1, Math.max(32, room - fixed) / (total || 1)), k = kFhr * f, kt = kToco * f
+  const spare = Math.max(0, room - fixed - total * f), air = Math.min(16, spare * 0.15), apart = Math.min(44, spare * 0.35)
+  const nameY = (titled ? 58 : 23) + air, base = nameY + 10 + natural[0] * f, measureY = base + natural[1] * f + 20
+  const titleY = measureY + (rows - 1) * 17 + (titled ? 16 : 10) + apart
+  const baseT = titleY + (titled ? 30 : 4) + natural[2] * f, height = baseT + (titled ? 28 : 26)
+
+  const rowY = (row: number) => measureY + Math.max(0, row) * 17
+  const isOn = (kind: ElementKind, index: number) => selected?.kind === kind && selected.index === index
+  const press = (kind: ElementKind, index: number, label: string) => ({
+    className: 'guide-event', role: 'button', tabIndex: 0, 'aria-label': label, 'aria-pressed': isOn(kind, index), onClick: () => onSelect(kind, index),
+    onKeyDown: (ev: React.KeyboardEvent) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onSelect(kind, index) } },
+  })
+  const shape = (e: { kind: ElementKind; index: number; from: number; values: number[] }, y: number, scale: number) => {
+    const values = e.values.slice(0, Math.max(2, Math.ceil(end - e.from) + 1)) // hasta donde termina el trazado
+    const on = isOn(e.kind, e.index), toco = e.kind === 'contr', color = toco ? GUIDE.toco : GUIDE.fhr
+    return <path className="guide-shape" fill={on ? (toco ? GUIDE.tocoOn : GUIDE.fhrOn) : color} fillOpacity={on ? 1 : 0.23} stroke={on ? (toco ? '#ffd9a0' : '#9be6f3') : color}
+      strokeWidth={1.4} strokeLinejoin="round" d={`M${at(e.from)} ${y}${values.map((v, i) => `L${at(e.from + i).toFixed(1)} ${(y - v * scale).toFixed(1)}`).join('')}L${at(e.from + values.length - 1)} ${y}Z`} />
+  }
+  const label = (on: boolean) => on ? { fill: '#fff', fontWeight: 640 } : {}
+  const axis = (y: number, dir: 1 | -1) => (
+    <path d={`M${AXIS_W} ${y}H${at(end)}${Array.from({ length: Math.floor(duration) + 1 }, (_, m) => `M${at(m * 60)} ${y}v${dir * (m % 3 ? 3 : 7)}`).join('')}`} stroke={GUIDE.line} fill="none" />
+  )
+  const heading = (y: number, title: string, kind: ElementKind, empty: boolean, none: string, action: string, note?: string) => (titled || empty) && (
+    <div className="sticky w-max max-w-full h-0" style={{ left: AXIS_W, top: 0 }}>
+      <div className="absolute flex items-baseline gap-x-4 text-note whitespace-nowrap" style={{ top: y - 18, textShadow: '0 0 3px #15305a, 0 0 3px #15305a, 0 0 6px #15305a' }}>
+        {titled && <h2 className="title text-ui" style={{ color: ON_STAGE.text }}>{title}</h2>}
+        {empty ? <p>{titled ? 'Aún no hay' : none}. <button type="button" onClick={() => onAdd(kind)} className="underline underline-offset-4 hover:text-white" style={{ textDecorationColor: GUIDE.mark }}>{action}</button></p>
+          : note && <p>{note}</p>}
+      </div>
+    </div>
+  )
+
+  return (
+    <section aria-label="Guía de eventos" className="relative" style={{ width, height, color: ON_STAGE.muted }}>
+      <svg width={width} height={height} className="absolute inset-0" fontSize={13} fill={GUIDE.text}>
+        {axis(base, -1)}{axis(baseT, 1)}
+        {C.map((e, i) => {
+          const near = Math.min(...[C[i - 1], C[i + 1]].map(o => o ? Math.abs(o.el.time - e.el.time) * PX_PER_MIN : Infinity))
+          return (
+            <g key={`c${e.index}`} {...press('contr', e.index, `Contracción ${e.index + 1}, acmé en el minuto ${comma(e.el.time)}`)}>
+              <rect x={at(e.from)} y={baseT - e.up * kt - 6} width={e.values.length} height={e.up * kt + 30} fill="transparent" />
+              {shape(e, baseT, kt)}
+              {e.el.time <= duration && <text x={at(e.el.time * 60)} y={baseT + 21} textAnchor="middle" {...label(isOn('contr', e.index))}>{comma(e.el.amplitude)}{near > 62 && ' mmHg'}</text>}
+            </g>
+          )
+        })}
+        {D.map(e => { // las líneas van antes que los textos, para no cruzarlos
+          const on = isOn('decel', e.index), m = measures.get(e.index)!, y = rowY(m.row)
+          if (!m.known || (m.row < 0 && !on)) return null
+          const low = base + e.down * k, peak = m.acme && baseT - (C.find(c => c.el === m.acme)?.up ?? 0) * kt - 4
+          const wide = Math.abs(m.x2 - m.x1) >= 16, dir = m.x2 < m.x1 ? -1 : 1
+          return (
+            <g key={`m${e.index}`} pointerEvents="none" stroke={on ? '#fff' : GUIDE.mark} fill="none" strokeWidth={on ? 1.5 : 1} strokeOpacity={on ? 1 : 0.75}>
+              {m.text === 'Coincide' ? <path d={`M${m.x1} ${peak}V${low + 5}`} strokeDasharray="3 3" /> : <>
+                {peak && <path d={`M${m.x1} ${peak}V${y - 6}M${m.x2} ${low + 5}V${y + 6}`} strokeDasharray="3 3" />}
+                <path d={`M${m.x1} ${y}H${m.x2}${wide ? `M${m.x1 + 5 * dir} ${y - 4}l${-5 * dir} 4l${5 * dir} 4M${m.x2 - 5 * dir} ${y - 4}l${5 * dir} 4l${-5 * dir} 4` : `M${m.x1} ${y - 4}v8M${m.x2} ${y - 4}v8`}`} />
+              </>}
+            </g>
+          )
+        })}
+        {D.map(e => {
+          const on = isOn('decel', e.index), m = measures.get(e.index)!, { x, text: name, reach } = names.get(e)!, number = String(e.index + 1), y = rowY(m.row)
+          return (
+            <g key={`d${e.index}`} {...press('decel', e.index, `Desaceleración ${number}, ${DECEL_SHORT_NAME[e.el.type].toLowerCase()}, minuto ${comma(e.el.time)}. ${m.text}`)}>
+              <rect x={at(e.from) - 2} y={nameY - 14} width={reach + 4} height={y + 22 - nameY} fill="transparent" />
+              {shape(e, base, k)}
+              <text x={x} y={nameY} {...label(on)}>
+                <tspan fill={on ? '#fff' : GUIDE.mark}>{number}</tspan>{name.slice(number.length)}
+              </text>
+              {(m.row >= 0 || on) && <text className="guide-measure" x={m.textX} y={y + 4.5} {...label(on)}>{m.text}</text>}
+            </g>
+          )
+        })}
+        {A.map(e => { // al final: las que caen sobre una desaceleración también se pueden elegir
+          const { x, text, reach } = names.get(e)!, y = text ? nameY - 14 : base - e.up * k - 6
+          return (
+            <g key={`a${e.index}`} {...press('accel', e.index, `Aceleración ${e.index + 1}, minuto ${comma(e.el.time)}`)}>
+              <rect x={x - 2} y={y} width={reach + 4} height={base - y} fill="transparent" />
+              {shape(e, base, k)}
+              <text x={x} y={nameY} {...label(isOn('accel', e.index))}>{text}</text>
+            </g>
+          )
+        })}
+      </svg>
+      {heading(titled ? 33 : nameY, 'Desaceleraciones y aceleraciones', 'decel', !top.length, 'Aún no hay desaceleraciones ni aceleraciones', 'Agregar una desaceleración',
+        D.some(e => measures.get(e.index)!.acme) ? 'La línea punteada sube desde el acmé; la flecha llega al nadir' : undefined)}
+      {heading(titled ? titleY + 12 : baseT - 6, 'Contracciones', 'contr', !C.length, 'Aún no hay contracciones', 'Agregar una contracción')}
+    </section>
+  )
+}, (a, b) => (['decels', 'accels', 'contractions', 'engine', 'seed', 'duration', 'width', 'room'] as const).every(key => a[key] === b[key])
+  && a.selected?.kind === b.selected?.kind && a.selected?.index === b.selected?.index) // mover el mouse sobre el papel no la redibuja
 
 // Puntos de pantalla por píxel; cambia al mover la ventana a otra pantalla o al usar el zoom.
 function usePixelRatio() {
@@ -3988,9 +4182,9 @@ function Editor() {
   const [hover, setHover] = useState<{ x: number; y: number; text: string; onElement: boolean } | null>(null)
   const canvasScrollRef = useRef<HTMLDivElement>(null)
   const ratio = usePixelRatio()
-  const [room, setRoom] = useState(0) // ancho visible para el papel
+  const [{ room, below }, setRoom] = useState({ room: 0, below: 0 }) // ancho visible para el papel y alto que queda bajo él
   useEffect(() => {
-    const watch = new ResizeObserver(([box]) => setRoom(Math.floor(box.contentRect.width)))
+    const watch = new ResizeObserver(([box]) => setRoom({ room: Math.floor(box.contentRect.width), below: Math.floor(box.contentRect.height) - CANVAS_H }))
     watch.observe(canvasScrollRef.current!)
     return () => watch.disconnect()
   }, [])
@@ -4012,16 +4206,16 @@ function Editor() {
   const isSelected = (kind: ElementKind, index: number) =>
     !!selectedEl && selection!.kind === kind && selection!.index === index
 
-  // Franja en el trazado solo cuando se eligió desde la tarjeta del panel.
+  // Franja en el trazado cuando se eligió desde el panel o desde la guía.
   const highlight = useMemo<Highlight | null>(() => {
-    if (!selection || !selectedEl || selection.source !== 'card') return null
+    if (!selection || !selectedEl || selection.source === 'trace') return null
     const [t0, t1] = elementSpan(selection.kind, selectedEl)
     return { t0, t1, zone: selection.kind === 'contr' ? 'toco' : 'fhr', color: HIGHLIGHT_COLOR[selection.kind] }
   }, [selection, selectedEl])
 
   const selectElement = (kind: ElementKind, index: number, source: Selection['source']) => {
     setSelection({ kind, index, source })
-    if (source === 'trace' || !isOpen(kind, index)) openCard(kind, index) // si ya se está usando, el panel no se mueve
+    if (source !== 'card' || !isOpen(kind, index)) openCard(kind, index) // si ya se está usando, el panel no se mueve
     setSidebarTab(kind === 'decel' ? 'decels' : kind === 'accel' ? 'accels' : 'contracciones')
   }
 
@@ -4031,7 +4225,7 @@ function Editor() {
     const moving = lastSelection.current === selection
     lastSelection.current = selection
     const box = canvasScrollRef.current
-    if (!selection || !selectedEl || !box || selection.source !== 'card') return
+    if (!selection || !selectedEl || !box || selection.source === 'trace') return
     const [t0, t1] = elementSpan(selection.kind, selectedEl)
     const x0 = AXIS_W + t0 * PX_PER_MIN, x1 = AXIS_W + t1 * PX_PER_MIN
     if (x0 < box.scrollLeft || x1 > box.scrollLeft + box.clientWidth)
@@ -4594,8 +4788,9 @@ function Editor() {
 
         {/* Canvas */}
         <div ref={canvasScrollRef} className="thin-scroll flex-1 overflow-auto" style={{ '--bar': '#4d6f92' } as React.CSSProperties}>
+          <div className="w-max min-w-full">
           <div
-            className="relative inline-flex items-start"
+            className="relative z-[1] flex items-start"
             style={{ background: paper ? '#fffdfa' : '#050816', boxShadow: SHADOW, cursor: hover?.onElement ? 'pointer' : 'crosshair' }}
             onClick={handleCanvasClick}
             onDoubleClick={handleCanvasDoubleClick}
@@ -4617,12 +4812,17 @@ function Editor() {
             />
             {blank > 0 && <BlankPaper from={duration} width={blank} paper={paper} ratio={ratio} />}
           </div>
+          {!live && <EventGuide decels={decels} accels={accels} contractions={contractions} engine={engine} seed={seed} duration={duration}
+            width={Math.max(room, AXIS_W + Math.round(duration * PX_PER_MIN))} room={below} selected={selectedEl ? selection : null}
+            onSelect={(kind, index) => selectElement(kind, index, 'guide')}
+            onAdd={kind => setSidebarTab(kind === 'contr' ? 'contracciones' : 'decels')} />}
+          </div>
         </div>
 
         {/* Bottom bar */}
         <div className="pl-7 pr-5 py-3 flex items-end justify-between gap-6 shrink-0 text-note" style={{ color: ON_STAGE.muted }}>
-          <p>Haz clic en un elemento del trazado para editarlo, o doble clic para iniciar un tramo nuevo.</p>
-          <p className="text-right shrink-0">Emmanuel Andrades<br />Universidad de Talca</p>
+          <p>Haz clic en un evento, en el papel o en la guía, para editarlo. Con doble clic en el papel empieza un tramo nuevo.</p>
+          <p className="text-right shrink-0">Emmanuel Andrades<br className="[@media(max-height:760px)]:hidden" /><span className="hidden [@media(max-height:760px)]:inline">, </span>Universidad de Talca</p>
         </div>
       </div>
     </div>

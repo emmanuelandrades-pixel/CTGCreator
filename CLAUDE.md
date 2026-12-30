@@ -337,6 +337,7 @@ Reemplaza la paleta de la sección 8.
 - **Controles:** `Slider` es una regla graduada (`Ruler`). `graduation` elige las marcas: las largas siguen al papel (30 lpm, 25 mmHg) y al reloj (15 min, 60 s).
 - **Listas del panel:** `EventCard` es una fila a todo el ancho; cerrada muestra sus valores y su silueta (`outlineOf`, dibujada por el motor), abierta sus controles. Los tramos usan `SegmentRow` y `SegmentEditor`.
 - **Papel del editor:** llega siempre al borde de la ventana (`BlankPaper` completa lo que sobra). `drawCTG` recibe los puntos por píxel de la pantalla para verse nítido: las coordenadas son las mismas, solo cambia la resolución.
+- **Guía de eventos:** `EventGuide`, bajo el papel y a su misma escala de tiempo. Formas de `effectOf` (el motor), medidas de `decelMeasure`: quimiorreceptora y precoz, del acmé al nadir; barorreceptora, segundos de caída; prolongada, cuánto dura. Se ajusta al alto disponible. Existe solo en el editor, nunca en la simulación ni para los estudiantes.
 - **Íconos:** `lucide-react`; nada de emojis ni símbolos de texto como ícono.
 - **Logo:** `logo.svg` en la interfaz. `logo-icon.png` se conserva porque lo usa la exportación a PNG, que no debe cambiar.
 - **Intocable:** los colores y la letra dentro del papel (`theme()` y las funciones que dibujan), para que los casos guardados se vean igual.

@@ -32,6 +32,14 @@
   .ruler-value:hover { background: var(--box); box-shadow: inset 0 0 0 1px var(--line); }
   .ruler-value:focus { outline: none; background: var(--box); box-shadow: inset 0 0 0 1.5px var(--ink); }
 
+  .guide-event { cursor: pointer; }
+  .guide-event text { user-select: none; }
+  .guide-event:focus { outline: none; }
+  .guide-event:focus-visible .guide-shape { stroke: #fff; stroke-width: 3; }
+  .guide-measure { paint-order: stroke; stroke: #14305a; stroke-width: 5px; stroke-linejoin: round; }
+  .guide-shape { transition: fill-opacity 120ms; }
+  @media (hover: hover) { .guide-event:hover .guide-shape { fill-opacity: 0.6; } .guide-event:hover text { fill: #fff; } }
+
   .thin-scroll { scrollbar-width: thin; scrollbar-color: var(--bar) transparent; }
 }
 
