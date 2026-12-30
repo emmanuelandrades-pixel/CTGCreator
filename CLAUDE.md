@@ -20,7 +20,7 @@
 |---|---|
 | React 18 + TypeScript | Framework UI |
 | Vite | Build + dev server |
-| Tailwind CSS | Estilos (CDN en index.html) |
+| Tailwind CSS 3 | Estilos (se compila con Vite: `tailwind.config.js`, `src/index.css`) |
 | HTML5 Canvas | Motor de trazado CTG |
 | Vercel | Hosting (conectado a GitHub main) |
 
@@ -33,7 +33,10 @@ CTGCreator/
 ├── src/
 │   ├── App.tsx          ← toda la app (componentes + motor CTG)
 │   └── main.tsx         ← entry point React
-├── index.html           ← Tailwind CDN aquí
+├── src/index.css        ← letra Archivo y estilos base
+├── public/logo.svg      ← logo de la interfaz
+├── tailwind.config.js   ← tamaños de letra y bordes
+├── index.html
 ├── vite.config.ts
 ├── tsconfig.json        ← strict: false (importante)
 ├── package.json
@@ -319,3 +322,16 @@ El JSON exportado por CTG Creator puede adaptarse al formato de casos de FetalPh
 - **Variables en Vercel (Production):** `DATABASE_URL` e `INSTRUCTOR_KEY`. Para cambiar la clave de instructor se edita `INSTRUCTOR_KEY` y se vuelve a desplegar.
 - **Regla central:** lo ya emitido nunca cambia. `LiveSim.samples` solo crece; las intervenciones pasan por `changeLive`.
 - **Borrado:** la simulación se borra al volver al editor, o tras 10 min sin noticias del instructor. Mientras tanto se puede retomar desde el mismo computador (`saveLive` / `loadSavedLive`).
+
+---
+
+## 14. INTERFAZ (rediseño por etapas, desde diciembre 2026)
+
+Reemplaza la paleta de la sección 8.
+
+- **Idea:** la cinta de papel del logo. El trazado es papel que sale del panel y descansa sobre un fondo azul profundo (`STAGE`).
+- **Color:** el celeste es solo de la FCF y el ámbar solo del TOCO. Botones, títulos y selección van en azul (`INK`) o blanco. El rojo es solo para avisos (`warn`). Los colores están en `uiThemeLight` y `uiThemeDark`; el tema oscuro cambia los paneles, no el fondo.
+- **Letra:** Archivo variable, alojada en `public/fonts`. Clases propias: `text-note` (13 px, la más chica), `text-ui`, `text-lead`, `brand`, `title`, `figure` (números).
+- **Íconos:** `lucide-react`; nada de emojis ni símbolos de texto como ícono.
+- **Logo:** `logo.svg` en la interfaz. `logo-icon.png` se conserva porque lo usa la exportación a PNG, que no debe cambiar.
+- **Intocable:** los colores y la letra dentro del papel (`theme()` y las funciones que dibujan), para que los casos guardados se vean igual.

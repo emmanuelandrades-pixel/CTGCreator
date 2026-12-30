@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Archivo (Omnibus-Type, licencia OFL), con todos sus pesos y anchos en un solo archivo. */
+@font-face {
+  font-family: Archivo;
+  src: url('/fonts/archivo.woff2') format('woff2');
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+
+@layer base {
+  body { background: #12284a; color: #12284a; -webkit-font-smoothing: antialiased; }
+  :focus-visible { outline: 2px solid #0f8fa8; outline-offset: 2px; }
+  .lucide { stroke-width: 1.75; }
+}
+
+@layer utilities {
+  .text-note { font-stretch: 94%; }
+  .brand { font-weight: 680; font-stretch: 112%; letter-spacing: -0.01em; }
+  .title { font-weight: 680; }
+  .figure { font-weight: 640; font-stretch: 80%; }
+}

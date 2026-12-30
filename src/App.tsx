@@ -1,11 +1,22 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
-import { ArrowLeft, Check, Copy, Download, FolderOpen, LogOut, Maximize, MonitorUp, Pause, Play, RotateCcw, SkipForward, Wifi } from 'lucide-react'
+import {
+  ArrowLeft, Check, ChevronDown, Copy, Download, FolderOpen, LogOut, Maximize, MonitorUp, Moon, Pause, Play, Plus, RefreshCw, RotateCcw,
+  SkipForward, SlidersHorizontal, SquarePen, Sun, TriangleAlert, Wifi, WifiOff, X, type LucideIcon,
+} from 'lucide-react'
 
-// ── Tema de interfaz (claro «gris suave» / oscuro) ────────
-// Independiente del estilo del trazado (papel/pantalla). Mantiene la paleta
-// (acentos cian, colores FCF/TOCO/variabilidad).
+// ── Tema de interfaz ──────────────────────────────────────
+// Colores tomados del logo. Regla: el celeste es solo de la FCF y el ámbar solo del TOCO;
+// lo demás (botones, títulos, selección) va en azul o blanco.
+const INK = '#12284a'
+// Fondo azul sobre el que descansa el papel, igual en los dos temas.
+const STAGE = 'radial-gradient(130% 120% at 70% 18%, #235078 0, #17365f 36%, #102646 74%, #0c1d38 100%)'
+const ON_STAGE = { text: '#ffffff', muted: '#c3d5e4' }
+const SCRIM = 'rgba(9,20,42,0.62)' // detrás de las ventanas
+const SHADOW = '0 16px 34px -10px rgba(3,10,24,0.6)'
+
+// El tema claro u oscuro cambia los paneles; es independiente del estilo del trazado (papel/pantalla).
 interface UITheme {
-  appBg: string; panelBg: string; headerText: string
+  panelBg: string; headerText: string
   text: string; textMuted: string; textFaint: string
   border: string; borderStrong: string
   cardBg: string; inputBg: string; inputBorder: string; inputText: string
@@ -13,40 +24,40 @@ interface UITheme {
   accent: string; accentActive: string
   segActiveBg: string; segActiveBorder: string; segInactiveBg: string; segInactiveBorder: string
   editBg: string; editBorder: string
-  toggleOff: string; dashed: string
-  exportPrimaryBg: string; exportSecondaryText: string
-  canvasArea: string
-  fhrText: string
+  toggleOff: string
+  exportPrimaryBg: string; onPrimary: string; exportSecondaryText: string
+  fhr: string; fhrText: string; toco: string; tocoText: string // para líneas y barras; para letras
+  warn: string
 }
 const uiThemeLight: UITheme = {
-  appBg: '#e2e8f0', panelBg: '#f8fafc', headerText: '#1e293b',
-  text: '#334155', textMuted: '#475569', textFaint: '#64748b',
-  border: '#e2e8f0', borderStrong: '#cbd5e1',
-  cardBg: '#ffffff', inputBg: '#ffffff', inputBorder: '#cbd5e1', inputText: '#1e293b',
+  panelBg: '#eff4f8', headerText: INK,
+  text: '#22395a', textMuted: '#4a6078', textFaint: '#566c84',
+  border: '#d3dfe8', borderStrong: '#b9cad7',
+  cardBg: '#ffffff', inputBg: '#ffffff', inputBorder: '#b9cad7', inputText: INK,
   selectBg: '#ffffff',
-  accent: '#0891b2', accentActive: '#0e7490',
-  segActiveBg: 'rgba(8,145,178,0.08)', segActiveBorder: '#0891b2',
-  segInactiveBg: '#ffffff', segInactiveBorder: '#e2e8f0',
-  editBg: 'rgba(8,145,178,0.05)', editBorder: 'rgba(8,145,178,0.25)',
-  toggleOff: '#cbd5e1', dashed: '#cbd5e1',
-  exportPrimaryBg: '#0891b2', exportSecondaryText: '#475569',
-  canvasArea: '#e2e8f0',
-  fhrText: '#0e7490',
+  accent: INK, accentActive: INK,
+  segActiveBg: '#ffffff', segActiveBorder: INK,
+  segInactiveBg: 'transparent', segInactiveBorder: '#d3dfe8',
+  editBg: '#ffffff', editBorder: '#c4d4df',
+  toggleOff: '#a9bccb',
+  exportPrimaryBg: INK, onPrimary: '#ffffff', exportSecondaryText: '#22395a',
+  fhr: '#0f8fa8', fhrText: '#0b7489', toco: '#c87b14', tocoText: '#8f5608',
+  warn: '#a3271b',
 }
 const uiThemeDark: UITheme = {
-  appBg: '#0B1120', panelBg: '#0D1321', headerText: '#ffffff',
-  text: '#94a3b8', textMuted: '#94a3b8', textFaint: '#7c8aa0',
-  border: '#0f172a', borderStrong: '#1e293b',
-  cardBg: 'rgba(15,23,42,0.5)', inputBg: '#020617', inputBorder: '#1e293b', inputText: '#ffffff',
-  selectBg: '#0f172a',
-  accent: '#22d3ee', accentActive: '#22d3ee',
-  segActiveBg: 'rgba(34,211,238,0.05)', segActiveBorder: '#22d3ee',
-  segInactiveBg: 'rgba(15,23,42,0.5)', segInactiveBorder: '#1e293b',
-  editBg: 'rgba(34,211,238,0.03)', editBorder: 'rgba(34,211,238,0.15)',
-  toggleOff: '#334155', dashed: '#334155',
-  exportPrimaryBg: '#0e7490', exportSecondaryText: '#94a3b8',
-  canvasArea: '#0B1120',
-  fhrText: '#6EE7FF',
+  panelBg: '#0e1d36', headerText: '#ffffff',
+  text: '#d3e0ec', textMuted: '#a9c1d6', textFaint: '#8fa9c1',
+  border: '#1c3150', borderStrong: '#35517a',
+  cardBg: '#14284a', inputBg: '#0a1730', inputBorder: '#35517a', inputText: '#ffffff',
+  selectBg: '#0a1730',
+  accent: '#e8f1f8', accentActive: '#ffffff',
+  segActiveBg: '#14284a', segActiveBorder: '#e8f1f8',
+  segInactiveBg: 'transparent', segInactiveBorder: '#1c3150',
+  editBg: '#14284a', editBorder: '#35517a',
+  toggleOff: '#3d5a82',
+  exportPrimaryBg: '#e8f1f8', onPrimary: INK, exportSecondaryText: '#d3e0ec',
+  fhr: '#5cc6da', fhrText: '#6fd3e4', toco: '#f0ad4e', tocoText: '#f3b04c',
+  warn: '#ffb0a3',
 }
 const UICtx = createContext<UITheme>(uiThemeLight)
 const useUI = () => useContext(UICtx)
@@ -205,12 +216,6 @@ const varLabel = (amp: number) => {
   if (amp < 5)   return 'Mínima'
   if (amp <= 25) return 'Normal'
   return 'Marcada'
-}
-const varColor = (amp: number) => {
-  if (amp < 2)   return '#ef4444'
-  if (amp < 5)   return '#f59e0b'
-  if (amp <= 25) return '#22d3ee'
-  return '#a78bfa'
 }
 const stvLabel = (k: number) => {
   if (k < 0.12) return 'Liso · sinusoidal'
@@ -646,7 +651,7 @@ type ElementKind = 'decel' | 'accel' | 'contr'
 interface Selection { kind: ElementKind; index: number; source: 'trace' | 'card' }
 const FIRST_CARDS: Record<ElementKind, number> = { decel: 0, accel: 0, contr: 0 }
 const HIGHLIGHT_COLOR: Record<ElementKind, string> = {
-  decel: 'rgba(168,85,247,0.13)', accel: 'rgba(16,185,129,0.13)', contr: 'rgba(245,158,11,0.16)',
+  decel: 'rgba(15,143,168,0.14)', accel: 'rgba(15,143,168,0.14)', contr: 'rgba(217,140,36,0.18)',
 }
 
 const DECEL_SHORT_NAME: Record<Decel['type'], string> = {
@@ -1696,23 +1701,23 @@ function launchLive(sim: LiveSim, type: LiveEvent) {
 }
 
 // Lo que está ocurriendo y lo que viene, para el instructor.
-interface PlanItem { start: number; end: number; label: string; detail: string; color: string; without: Partial<CTGConfig> }
+interface PlanItem { start: number; end: number; label: string; detail: string; signal: 'fhr' | 'toco' | null; without: Partial<CTGConfig> }
 function livePlan(sim: LiveSim): { current: PlanItem[]; coming: PlanItem[] } {
   const now = liveNow(sim), p = sim.plan
   const drop = <T,>(list: T[], el: T) => list.filter(x => x !== el)
-  const item = (span: [number, number], label: string, detail: string, color: string, without: Partial<CTGConfig>): PlanItem =>
-    ({ start: span[0], end: span[1], label, detail, color, without })
+  const item = (span: [number, number], label: string, detail: string, signal: PlanItem['signal'], without: Partial<CTGConfig>): PlanItem =>
+    ({ start: span[0], end: span[1], label, detail, signal, without })
   const all = [
-    ...p.decels.map(d => item(elementSpan('decel', d), `Desaceleración ${DECEL_SHORT_NAME[d.type].toLowerCase()}`, `${Math.round(d.depth)} lpm · ${Math.round(d.duration)} s`, '#9333ea', { decels: drop(p.decels, d) })),
-    ...p.accels.map(a => item(elementSpan('accel', a), 'Aceleración', `${Math.round(a.amplitude)} lpm · ${Math.round(a.duration)} s`, ACCEL_COLOR, { accels: drop(p.accels, a) })),
-    ...p.contractions.map(c => item(elementSpan('contr', c), 'Contracción', `${Math.round(c.amplitude)} mmHg`, TOCO_COLOR, { contractions: drop(p.contractions, c) })),
-    ...p.segments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio de tramo', `basal ${Math.round(s.baseline)} · var. ${round2(s.varAmp)} lpm`, '#0891b2', { segments: drop(p.segments, s) })),
-    ...p.tocoSegments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio del TOCO', `tono ${Math.round(s.tone)} mmHg`, TOCO_COLOR, { tocoSegments: drop(p.tocoSegments, s) })),
+    ...p.decels.map(d => item(elementSpan('decel', d), `Desaceleración ${DECEL_SHORT_NAME[d.type].toLowerCase()}`, `${Math.round(d.depth)} lpm · ${Math.round(d.duration)} s`, 'fhr', { decels: drop(p.decels, d) })),
+    ...p.accels.map(a => item(elementSpan('accel', a), 'Aceleración', `${Math.round(a.amplitude)} lpm · ${Math.round(a.duration)} s`, 'fhr', { accels: drop(p.accels, a) })),
+    ...p.contractions.map(c => item(elementSpan('contr', c), 'Contracción', `${Math.round(c.amplitude)} mmHg`, 'toco', { contractions: drop(p.contractions, c) })),
+    ...p.segments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio de tramo', `basal ${Math.round(s.baseline)} · var. ${round2(s.varAmp)} lpm`, 'fhr', { segments: drop(p.segments, s) })),
+    ...p.tocoSegments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio del TOCO', `tono ${Math.round(s.tone)} mmHg`, 'toco', { tocoSegments: drop(p.tocoSegments, s) })),
   ]
   if (p.cycling) {
     const resting = restingAt(p, now)
     const rest = restPeriods(p.cycling, now + 60).find(([a, b]) => resting ? a <= now && b + CYCLING_CHANGE > now : a > now)
-    if (rest) all.push(item(rest, 'Reposo fetal', `var. ${p.cycling.restVar} lpm · ${p.cycling.rest} min`, '#64748b', { cycling: null }))
+    if (rest) all.push(item(rest, 'Reposo fetal', `var. ${p.cycling.restVar} lpm · ${p.cycling.rest} min`, null, { cycling: null }))
   }
   all.sort((a, b) => a.start - b.start)
   return { current: all.filter(i => i.start <= now && i.end > now), coming: all.filter(i => i.start > now) }
@@ -1769,7 +1774,7 @@ function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: nu
   line(th.fhr, th.fhrLineWidth, fhrY)
   ctx.shadowBlur = 0
   // Punto actual de cada línea
-  ;([[fhrY, paper ? '#0891b2' : th.fhr], [tocoY, TOCO_COLOR]] as const).forEach(([y, color]) => {
+  ;([[fhrY, paper ? '#0891b2' : th.fhr], [tocoY, '#d97706']] as const).forEach(([y, color]) => {
     const v = y(samples[last])
     if (v === null) return
     ctx.fillStyle = color
@@ -2202,7 +2207,6 @@ function downloadPNG(canvas: HTMLCanvasElement, name: string) {
 }
 
 // ── Slider ────────────────────────────────────────────────
-const TOCO_COLOR = '#d97706', ACCEL_COLOR = '#059669', MARK_COLOR = '#ef4444'
 // Barra igual en todos los navegadores (la propia del navegador pone un fondo casi negro con los colores claros).
 const RANGE_CSS = `
   .ctg-range { -webkit-appearance: none; appearance: none; height: 5px; border-radius: 99px; cursor: pointer; }
@@ -2271,8 +2275,8 @@ function Slider({ label, value, min, max, step = 1, jump = step, typedMax = max,
   return (
     <div className="mb-2.5">
       <div className="flex items-center justify-between gap-2 mb-1">
-        <span className="text-xs leading-tight" style={{ color: U.textMuted }}>
-          {label}{note && <span style={{ color: c }}> · {note}</span>}
+        <span className="text-ui leading-tight" style={{ color: U.textMuted }}>
+          {label}{note && <span style={{ color: U.text, fontWeight: 600 }}> · {note}</span>}
         </span>
         <span className="flex items-center gap-1 shrink-0">
           <input
@@ -2285,10 +2289,10 @@ function Slider({ label, value, min, max, step = 1, jump = step, typedMax = max,
               if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') { ev.preventDefault(); nudge(ev.key === 'ArrowUp' ? 1 : -1) }
             }}
             onWheel={ev => ev.currentTarget.blur()} // al bajar por el panel, la rueda no cambia el número
-            className="w-12 text-xs font-semibold text-center rounded-md px-1 py-0.5 outline-none border [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            className="w-12 text-ui font-semibold text-center rounded-md px-1 py-0.5 border [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
             style={{ background: U.inputBg, borderColor: U.inputBorder, color: U.inputText }}
           />
-          {unit && <span className="text-[11px] min-w-[30px]" style={{ color: U.textFaint }}>{unit}</span>}
+          {unit && <span className="text-note min-w-[30px]" style={{ color: U.textFaint }}>{unit}</span>}
         </span>
       </div>
       <div className="flex items-center gap-1.5">
@@ -2310,7 +2314,7 @@ function Toggle({ label, value, onChange }: { label: string; value: boolean; onC
   const U = useUI()
   return (
     <div className="flex items-center justify-between mb-3">
-      <span className="text-xs" style={{ color: U.textMuted }}>{label}</span>
+      <span className="text-ui" style={{ color: U.textMuted }}>{label}</span>
       <button
         type="button" role="switch" aria-checked={value} aria-label={label}
         onClick={() => onChange(!value)}
@@ -2318,8 +2322,8 @@ function Toggle({ label, value, onChange }: { label: string; value: boolean; onC
         style={{ background: value ? U.accent : U.toggleOff }}
       >
         <span
-          className="inline-block h-3.5 w-3.5 rounded-full bg-white transition-all"
-          style={{ marginLeft: value ? 19 : 3 }}
+          className="inline-block h-3.5 w-3.5 rounded-full transition-all"
+          style={{ marginLeft: value ? 19 : 3, background: value ? U.onPrimary : '#ffffff' }}
         />
       </button>
     </div>
@@ -2333,16 +2337,16 @@ function SelectField<T extends string>({ label, value, options, onChange, note }
   const U = useUI()
   return (
     <div className="mb-2.5">
-      <label className="text-[11px] block mb-1" style={{ color: U.textFaint }}>{label}</label>
+      <label className="text-note block mb-1" style={{ color: U.textFaint }}>{label}</label>
       <select
         value={value} aria-label={label}
         onChange={ev => onChange(ev.target.value as T)}
-        className="w-full text-xs rounded-md px-2 py-1.5 outline-none border"
+        className="w-full text-ui rounded-md px-2 py-1.5 border"
         style={{ background: U.selectBg, borderColor: U.inputBorder, color: U.inputText }}
       >
         {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
-      {note && <p className="text-[11px] mt-1" style={{ color: U.textMuted }}>{note}</p>}
+      {note && <p className="text-note mt-1" style={{ color: U.textMuted }}>{note}</p>}
     </div>
   )
 }
@@ -2440,10 +2444,10 @@ function Thumb({ picture }: { picture: Picture }) {
   return (
     <svg viewBox={`0 0 ${PIC_W} ${PIC_H}`} className="block w-full" aria-hidden="true">
       {d.guide && <path d={d.guide} {...stroke} strokeWidth={1} stroke={U.textFaint} strokeDasharray="2 2" />}
-      {d.mark && <path d={d.mark} {...stroke} strokeWidth={1} stroke={MARK_COLOR} />}
-      {d.text && <text x={d.text.x} y={d.text.y} fontSize={7} fontWeight={600} fill={MARK_COLOR}>{d.text.s}</text>}
-      {d.toco && <path d={d.toco} {...stroke} stroke={TOCO_COLOR} />}
-      {d.fhr && <path d={d.fhr} {...stroke} stroke={picture.kind === 'accel' ? ACCEL_COLOR : U.fhrText} />}
+      {d.mark && <path d={d.mark} {...stroke} strokeWidth={1} stroke={U.text} />}
+      {d.text && <text x={d.text.x} y={d.text.y} fontSize={7} fontWeight={600} fill={U.text}>{d.text.s}</text>}
+      {d.toco && <path d={d.toco} {...stroke} stroke={U.toco} />}
+      {d.fhr && <path d={d.fhr} {...stroke} stroke={U.fhr} />}
     </svg>
   )
 }
@@ -2483,17 +2487,17 @@ function PictureField<T extends string>({ label, value, options, picture, shown,
   }
   return (
     <div ref={root} className="mb-2.5" onKeyDown={onKeyDown}>
-      <span className="text-[11px] block mb-1" style={{ color: U.textFaint }}>{label}</span>
+      <span className="text-note block mb-1" style={{ color: U.textFaint }}>{label}</span>
       <button ref={button} type="button" role="combobox" aria-label={label} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
         data-value={value} onClick={() => setOpen(o => !o)}
         className="w-full flex items-center gap-2 text-left rounded-md px-2 py-1 border"
         style={{ background: U.selectBg, borderColor: open ? U.accent : U.inputBorder, color: U.inputText }}>
         <span className="block flex-shrink-0" style={{ width: 68 }}><Thumb picture={picture(shown ?? value)} /></span>
-        <span className="flex-1 min-w-0 text-xs leading-tight">
+        <span className="flex-1 min-w-0 text-ui leading-tight">
           {current.label}
-          {current.hint && <span className="text-[10px] block mt-0.5" style={{ color: U.textMuted }}>{current.hint}</span>}
+          {current.hint && <span className="text-note block mt-0.5" style={{ color: U.textMuted }}>{current.hint}</span>}
         </span>
-        <span className="text-[10px]" aria-hidden="true" style={{ color: U.textFaint }}>{open ? '▲' : '▼'}</span>
+        <ChevronDown size={16} aria-hidden="true" className="shrink-0 transition-transform" style={{ color: U.textMuted, transform: open ? 'rotate(180deg)' : undefined }} />
       </button>
       {open && (
         <div ref={list} id={listId} role="listbox" aria-label={label} className="grid grid-cols-2 gap-1 mt-1.5">
@@ -2505,14 +2509,14 @@ function PictureField<T extends string>({ label, value, options, picture, shown,
                 className="rounded-md border-2 py-1 px-0.5 text-left flex flex-col transition-opacity hover:opacity-80"
                 style={{ background: selected ? U.segActiveBg : U.selectBg, borderColor: selected ? U.accent : U.inputBorder, color: U.inputText }}>
                 <Thumb picture={picture(o.value)} />
-                <span data-name className="text-[11px] leading-tight mt-1 block">{o.label}</span>
-                {o.hint && <span className="text-[10px] leading-tight mt-0.5 block" style={{ color: U.textMuted }}>{o.hint}</span>}
+                <span data-name className="text-note leading-tight mt-1 block">{o.label}</span>
+                {o.hint && <span className="text-note leading-tight mt-0.5 block" style={{ color: U.textMuted }}>{o.hint}</span>}
               </button>
             )
           })}
         </div>
       )}
-      {note && <p className="text-[11px] mt-1" style={{ color: U.textMuted }}>{note}</p>}
+      {note && <p className="text-note mt-1" style={{ color: U.textMuted }}>{note}</p>}
     </div>
   )
 }
@@ -2542,7 +2546,7 @@ function ShapeField<T extends string>({ shape, drawn, options, picture, engine, 
 }) {
   const U = useUI()
   if (engine !== ENGINE) return (
-    <p className="text-[11px] mb-2.5" style={{ color: U.textFaint }}>
+    <p className="text-note mb-2.5" style={{ color: U.textFaint }}>
       Para elegir la forma, activa el motor nuevo (pestaña General).
     </p>
   )
@@ -2566,7 +2570,7 @@ function CyclingField({ value: c, onChange, duration, varAmp }: {
   return (
     <div className="mb-2.5">
       <Toggle label="Cycling" value={!!c} onChange={on => onChange(on ? last.current : null)} />
-      <p className="text-[11px] -mt-1.5 mb-2" style={{ color: U.textFaint }}>
+      <p className="text-note -mt-1.5 mb-2" style={{ color: U.textFaint }}>
         Alterna períodos de reposo fetal (variabilidad baja) y de actividad (la variabilidad elegida).
       </p>
       {c && (
@@ -2574,13 +2578,13 @@ function CyclingField({ value: c, onChange, duration, varAmp }: {
           <Slider label="Primer reposo" value={c.start}  min={0} max={duration} unit="min" onChange={set('start')} />
           <Slider label="Reposo"        value={c.rest}   min={5} max={90} jump={5} unit="min" onChange={set('rest')} />
           <Slider label="Actividad"     value={c.active} min={5} max={90} jump={5} unit="min" onChange={set('active')} />
-          <Slider label="Variabilidad en reposo" value={c.restVar} min={0} max={10} step={0.5} unit="lpm" color={varColor(c.restVar)}
+          <Slider label="Variabilidad en reposo" value={c.restVar} min={0} max={10} step={0.5} unit="lpm" color={U.fhr}
             note={varLabel(c.restVar)} onChange={set('restVar')} />
-          <p className="text-[11px] mb-2" style={{ color: U.textMuted }}>
+          <p className="text-note mb-2" style={{ color: U.textMuted }}>
             {periods.length ? `Reposo en: ${periods.map(([a, b]) => `min ${a} a ${b}`).join(' · ')}` : 'El trazado termina antes del primer reposo.'}
           </p>
           {varAmp <= c.restVar && (
-            <p className="text-[11px] mb-2" style={{ color: '#f59e0b' }}>⚠ No hay variabilidad mayor que la de reposo: el cycling no se va a notar.</p>
+            <Warning>No hay variabilidad mayor que la de reposo: el cycling no se va a notar.</Warning>
           )}
         </div>
       )}
@@ -2604,13 +2608,13 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
 
   return (
     <div className="flex-1 px-3.5 py-3 overflow-y-auto">
-      <p className="text-[11px] mb-3" style={{ color: U.textFaint }}>
+      <p className="text-note mb-3" style={{ color: U.textFaint }}>
         Describe el caso a alto nivel; el motor arma una propuesta que después puedes ajustar con las herramientas manuales de siempre.
       </p>
 
       <SectionTitle>Trazado</SectionTitle>
       <Slider label="Duración" value={p.duration} min={5} max={DURATION_MAX} unit="min" onChange={v => set('duration', v)} />
-      <Slider label="FCF Basal" value={p.baseline} min={60} max={210} jump={5} unit="lpm" color={U.fhrText} onChange={v => set('baseline', v)} />
+      <Slider label="FCF Basal" value={p.baseline} min={60} max={210} jump={5} unit="lpm" color={U.fhr} onChange={v => set('baseline', v)} />
       <PictureField label="Variabilidad" value={p.varBand} options={VAR_BAND_OPTIONS} picture={varPicture} onChange={v => set('varBand', v)} />
       <CyclingField value={p.cycling} onChange={v => set('cycling', v)} duration={p.duration} varAmp={VAR_BAND_VALUES[p.varBand].varAmp} />
       <SelectField label="Aceleraciones" value={p.accelBand} onChange={v => set('accelBand', v)} options={[
@@ -2621,8 +2625,8 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
         <PictureField label="Forma de las aceleraciones" value={p.accelForma} options={ACCEL_SHAPES} picture={accelPicture} onChange={v => set('accelForma', v)} />
       )}
 
-      <SectionTitle color="#f59e0b">Contracciones</SectionTitle>
-      <Slider label="Frecuencia" value={p.contrFreq10} min={1} max={6} unit="en 10 min" color={TOCO_COLOR}
+      <SectionTitle>Contracciones</SectionTitle>
+      <Slider label="Frecuencia" value={p.contrFreq10} min={1} max={6} unit="en 10 min" color={U.toco}
         note={p.contrFreq10 > 5 ? 'Taquisistolia' : undefined}
         onChange={v => set('contrFreq10', v)} />
       <SelectField label="Intensidad" value={p.contrIntensidad} onChange={v => set('contrIntensidad', v)} options={[
@@ -2630,7 +2634,7 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
       ]} />
       <PictureField label="Forma" value={p.contrForma} options={CONTR_SHAPES} picture={contrPicture} onChange={v => set('contrForma', v)} />
 
-      <SectionTitle color="#a78bfa">Desaceleraciones</SectionTitle>
+      <SectionTitle>Desaceleraciones</SectionTitle>
       <PictureField label="Tipo" value={p.decelType} options={[{ value: 'ninguna', label: 'Ninguna' }, ...DECEL_TYPE_OPTIONS]} picture={typePicture}
         onChange={v => onChange({ ...p, decelType: v, decelForma: v === 'ninguna' ? p.decelForma : keepShape(v, p.decelForma) })} />
       {p.decelType !== 'ninguna' && (
@@ -2649,28 +2653,51 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
       )}
 
       {hasExistingWork && (
-        <p className="text-[11px] mt-3 mb-1" style={{ color: '#f59e0b' }}>
-          ⚠ Esto va a reemplazar el trazado que ya tienes armado.
-        </p>
+        <Warning>Esto va a reemplazar el trazado que ya tienes armado.</Warning>
       )}
       <button
         onClick={onGenerate}
-        className="w-full py-2.5 rounded-lg text-white text-xs font-semibold transition-colors mt-2"
-        style={{ background: U.exportPrimaryBg }}
+        className="w-full py-2.5 rounded-lg text-ui font-semibold transition-colors mt-2"
+        style={{ background: U.exportPrimaryBg, color: U.onPrimary }}
       >Generar propuesta</button>
     </div>
   )
 }
 
 // ── SectionTitle ──────────────────────────────────────────
-function SectionTitle({ children, color }: { children: React.ReactNode; color?: string }) {
+function SectionTitle({ children }: { children: React.ReactNode }) {
+  const U = useUI()
+  return <h2 className="title text-lead mb-2.5 mt-5 first:mt-1 pb-1.5 border-b" style={{ color: U.headerText, borderColor: U.borderStrong }}>{children}</h2>
+}
+
+// Marca: el logo y el nombre, siempre juntos y siempre iguales.
+function Brand({ size, color, children }: { size: number; color: string; children?: React.ReactNode }) {
+  return (
+    <span className="flex items-center" style={{ gap: size * 0.26, color }}>
+      <img src="/logo.svg" alt="" width={size} height={size} className="shrink-0" />
+      <span>
+        <span className="brand block leading-tight" style={{ fontSize: Math.max(17, size * 0.42) }}>CTG Creator</span>
+        {children}
+      </span>
+    </span>
+  )
+}
+
+// Botón de solo ícono (quitar, duplicar). No activa la tarjeta que lo contiene.
+function IconButton({ icon: Icon, label, name = label, onClick }: { icon: LucideIcon; label: string; name?: string; onClick: () => void }) {
   const U = useUI()
   return (
-    <p className="text-[11px] font-bold uppercase tracking-widest mb-2.5 mt-4 pb-1.5 border-b"
-      style={{ color: color ?? U.textMuted, borderColor: U.border, letterSpacing: 2 }}>
-      {children}
-    </p>
+    <button type="button" title={label} aria-label={name} onClick={ev => { ev.stopPropagation(); onClick() }}
+      className="shrink-0 w-7 h-7 flex items-center justify-center rounded-md transition-opacity hover:opacity-60" style={{ color: U.textMuted }}>
+      <Icon size={16} />
+    </button>
   )
+}
+
+// Aviso dentro del panel.
+function Warning({ children }: { children: React.ReactNode }) {
+  const U = useUI()
+  return <p className="text-note flex gap-1.5 my-2" style={{ color: U.warn }}><TriangleAlert size={15} className="shrink-0 mt-0.5" /> {children}</p>
 }
 
 // ── Tarjeta de un evento ──────────────────────────────────
@@ -2679,31 +2706,24 @@ interface CardProps {
   open: boolean; selected: boolean; traceDuration: number
   onSelect: () => void; onRemove: () => void; onDuplicate?: () => void
 }
-function EventCard({ id, title, summary, color, open, selected, onSelect, onRemove, onDuplicate, children }: Omit<CardProps, 'traceDuration'> & {
-  id: string; title: string; summary: string; color: string; children: React.ReactNode
+function EventCard({ id, title, summary, open, selected, onSelect, onRemove, onDuplicate, children }: Omit<CardProps, 'traceDuration'> & {
+  id: string; title: string; summary: string; children: React.ReactNode
 }) {
   const U = useUI()
   return (
     <div data-card={id} onClick={onSelect}
-      className={`rounded-lg px-3 mb-2 border-2 transition-colors ${open ? 'pt-2.5 pb-1' : 'py-2 cursor-pointer'}`}
-      style={{ background: U.cardBg, borderColor: selected ? color : U.borderStrong }}>
+      className={`rounded-lg px-3 mb-2 border transition-colors ${open ? 'pt-1.5 pb-1' : 'pt-1 pb-2 cursor-pointer'}`}
+      style={{ background: open ? U.cardBg : U.segInactiveBg, borderColor: selected ? U.accent : U.borderStrong, boxShadow: selected ? `inset 0 0 0 1px ${U.accent}` : undefined }}>
       <div className="flex items-center justify-between">
-        <button type="button" aria-expanded={open} className="text-xs font-semibold flex-1 text-left" style={{ color }}>{title}</button>
-        <div className="flex items-center gap-2">
-          {onDuplicate && (
-            <button
-              onClick={ev => { ev.stopPropagation(); onDuplicate() }}
-              title="Duplicar"
-              className="hover:opacity-60 text-xs leading-none transition-colors"
-              style={{ color: U.textFaint }}
-            >⧉</button>
-          )}
-          <button onClick={ev => { ev.stopPropagation(); onRemove() }} title="Quitar" className="hover:text-red-400 text-base leading-none transition-colors" style={{ color: U.textFaint }}>×</button>
+        <button type="button" aria-expanded={open} className="title text-ui flex-1 text-left" style={{ color: U.headerText }}>{title}</button>
+        <div className="flex items-center -mr-1.5">
+          {onDuplicate && <IconButton icon={Copy} label="Duplicar" onClick={onDuplicate} />}
+          <IconButton icon={X} label="Quitar" onClick={onRemove} />
         </div>
       </div>
       {open
         ? <div className="mt-2">{children}</div>
-        : <p className="text-[11px] mt-0.5" style={{ color: U.textMuted }}>{summary}</p>}
+        : <p className="text-note mt-0.5" style={{ color: U.textMuted }}>{summary.split(' · ').map((part, i) => <span key={i}>{i > 0 && ' · '}<span className="whitespace-nowrap">{part}</span></span>)}</p>}
     </div>
   )
 }
@@ -2725,18 +2745,18 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
     onChange({ ...decel, onset: undefined, recovery: undefined, innerVar: undefined, type: newType, ...defaults, shape: keepShape(newType, decel.shape) })
   }
   return (
-    <EventCard {...card} id={`decel-${index}`} title={`Desacel. #${index + 1}`} color={U.accent}
+    <EventCard {...card} id={`decel-${index}`} title={`Desacel. #${index + 1}`}
       summary={`${DECEL_SHORT_NAME[decel.type]} · min ${round2(decel.time)} · ${round2(decel.depth)} lpm · ${round2(decel.duration)} s${engine === ENGINE ? ` · ${shortShapeName(shapes, shape)}` : ''}`}>
       <PictureField label="Tipo" value={decel.type} options={DECEL_TYPE_OPTIONS} picture={typePicture} onChange={changeType} />
       <ShapeField shape={decel.shape} drawn={shape} options={shapes} picture={decelPicture(decel.type)} engine={engine} uniform={gradual}
         onChange={v => onChange({ ...decel, shape: v, variant: decel.variant ?? index })} />
       <Slider label="Inicio"      value={decel.time}     min={0}  max={card.traceDuration} step={0.1} unit="min" onChange={v => onChange({ ...decel, time: v })} />
-      <Slider label="Profundidad" value={decel.depth}    min={5}  max={150} jump={5} unit="lpm" onChange={v => onChange({ ...decel, depth: v })} />
+      <Slider label="Profundidad" value={decel.depth}    min={5}  max={150} jump={5} unit="lpm" color={U.fhr} onChange={v => onChange({ ...decel, depth: v })} />
       <Slider label="Duración"    value={decel.duration} min={10} max={300} typedMax={600} jump={5} unit="s" onChange={v => onChange({ ...decel, duration: v })} />
       {gradual && (
-        <p className="text-[11px] mt-1 mb-2" style={{ color: U.textFaint }}>
+        <p className="text-note mt-1 mb-2" style={{ color: U.textFaint }}>
           Caída y recuperación: <b style={{ color: U.text }}>{Math.round(decel.duration / 2)} s</b> cada una
-          (siempre la mitad de la duración total, para mantener la forma simétrica — cambia "Duración" para ajustarlas)
+          (la mitad de la duración total, para que la forma sea simétrica; se ajustan con «Duración»)
         </p>
       )}
       {decel.type === 'late' && engine === ENGINE && (() => {
@@ -2744,7 +2764,7 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
         return (
           <Slider
             label="Variabilidad en la desaceleración" value={inner}
-            min={0} max={100} step={10} unit="%" color={U.accent}
+            min={0} max={100} step={10} unit="%" color={U.fhr}
             note={inner >= 70 ? 'conservada' : inner >= 30 ? 'reducida' : 'muy reducida'}
             onChange={v => onChange({ ...decel, innerVar: v })}
           />
@@ -2761,7 +2781,7 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
             {ownFall && (
               <Slider
                 label="Caída (onset→nadir)" value={onset}
-                min={2} max={29} step={1} unit="s" color={U.accent}
+                min={2} max={29} step={1} unit="s"
                 note={!ownRise && fall < onset - 0.5 ? `en el dibujo: ${Math.round(fall)} s` : 'abrupta: <30s'}
                 onChange={v => onChange({ ...decel, onset: v })}
               />
@@ -2769,12 +2789,12 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
             {ownRise ? (
               <Slider
                 label="Recuperación (nadir→basal)" value={recovery}
-                min={3} max={45} step={1} unit="s" color={U.accent}
+                min={3} max={45} step={1} unit="s"
                 note={recovery > 30 ? 'sin límite (>30s ok)' : undefined}
                 onChange={v => onChange({ ...decel, recovery: v })}
               />
             ) : (
-              <p className="text-[11px] mt-1 mb-2" style={{ color: U.textFaint }}>
+              <p className="text-note mt-1 mb-2" style={{ color: U.textFaint }}>
                 {!ownFall && <>Caída: {seconds(fall)} · </>}Recuperación: {seconds(rise)}
                 {' '}({ownFall ? 'la da la forma y cambia con «Duración»; para regularla' : 'las da la forma y cambian con «Duración»; para regularlas'}, elige «En U»)
               </p>
@@ -2783,12 +2803,12 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
               <>
                 <Slider
                   label="Hombro previo (amplitud)" value={decel.preShoulder ?? 16}
-                  min={15} max={30} step={1} unit="lpm" color={U.accent}
+                  min={15} max={30} step={1} unit="lpm" color={U.fhr}
                   onChange={v => onChange({ ...decel, preShoulder: v })}
                 />
                 <Slider
                   label="Hombro posterior (amplitud)" value={decel.postShoulder ?? 0}
-                  min={0} max={30} step={1} unit="lpm" color={U.accent}
+                  min={0} max={30} step={1} unit="lpm" color={U.fhr}
                   note={(decel.postShoulder ?? 0) === 0 ? 'ausente' : undefined}
                   onChange={v => onChange({ ...decel, postShoulder: v })}
                 />
@@ -2805,15 +2825,16 @@ function DecelCard({ decel, index, decels, contractions, segments, engine, seed,
 function AccelCard({ accel, index, engine, seed, onChange, ...card }: CardProps & {
   accel: Accel; index: number; engine: number; seed: number; onChange: (a: Accel) => void
 }) {
+  const U = useUI()
   const shape = drawnAccelShape(accel, seed)
   return (
-    <EventCard {...card} id={`accel-${index}`} title={`Acel. #${index + 1}`} color={ACCEL_COLOR}
+    <EventCard {...card} id={`accel-${index}`} title={`Acel. #${index + 1}`}
       summary={`min ${round2(accel.time)} · ${round2(accel.amplitude)} lpm · ${round2(accel.duration)} s${engine === ENGINE ? ` · ${shortShapeName(ACCEL_SHAPES, shape)}` : ''}`}>
       <ShapeField shape={accel.shape} drawn={shape} options={ACCEL_SHAPES} picture={accelPicture} engine={engine}
         onChange={v => onChange({ ...accel, shape: v, variant: accel.variant ?? index })} />
-      <Slider label="Inicio"   value={accel.time}      min={0}  max={card.traceDuration} step={0.1} unit="min" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, time: v })} />
-      <Slider label="Amplitud" value={accel.amplitude} min={5}  max={45}  typedMax={80}  jump={5} unit="lpm" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, amplitude: v })} />
-      <Slider label="Duración" value={accel.duration}  min={10} max={120} typedMax={600} jump={5} unit="s" color={ACCEL_COLOR} onChange={v => onChange({ ...accel, duration: v })} />
+      <Slider label="Inicio"   value={accel.time}      min={0}  max={card.traceDuration} step={0.1} unit="min" onChange={v => onChange({ ...accel, time: v })} />
+      <Slider label="Amplitud" value={accel.amplitude} min={5}  max={45}  typedMax={80}  jump={5} unit="lpm" color={U.fhr} onChange={v => onChange({ ...accel, amplitude: v })} />
+      <Slider label="Duración" value={accel.duration}  min={10} max={120} typedMax={600} jump={5} unit="s" onChange={v => onChange({ ...accel, duration: v })} />
     </EventCard>
   )
 }
@@ -2822,14 +2843,15 @@ function AccelCard({ accel, index, engine, seed, onChange, ...card }: CardProps 
 function ContractionCard({ c, index, onChange, ...card }: CardProps & {
   c: Contraction; index: number; onChange: (c: Contraction) => void
 }) {
+  const U = useUI()
   const shape = c.shape ?? 'bell'
   return (
-    <EventCard {...card} id={`contr-${index}`} title={`Contracción #${index + 1}`} color={TOCO_COLOR}
+    <EventCard {...card} id={`contr-${index}`} title={`Contracción #${index + 1}`}
       summary={`min ${round2(c.time)} · ${round2(c.duration)} min · ${round2(c.amplitude)} mmHg · ${CONTR_SHAPES.find(o => o.value === shape)!.label.split(' (')[0]}`}>
       <PictureField label="Forma" value={shape} options={CONTR_SHAPES} picture={contrPicture} onChange={v => onChange({ ...c, shape: v })} />
-      <Slider label="Acmé"       value={c.time}      min={0}   max={card.traceDuration} step={0.1} unit="min" color={TOCO_COLOR} onChange={v => onChange({ ...c, time: v })} />
-      <Slider label="Duración"   value={c.duration}  min={0.2} max={2.5} typedMax={10} step={0.05} jump={0.1} unit="min" color={TOCO_COLOR} onChange={v => onChange({ ...c, duration: v })} />
-      <Slider label="Intensidad" value={c.amplitude} min={10}  max={100} jump={5} unit="mmHg" color={TOCO_COLOR} onChange={v => onChange({ ...c, amplitude: v })} />
+      <Slider label="Acmé"       value={c.time}      min={0}   max={card.traceDuration} step={0.1} unit="min" onChange={v => onChange({ ...c, time: v })} />
+      <Slider label="Duración"   value={c.duration}  min={0.2} max={2.5} typedMax={10} step={0.05} jump={0.1} unit="min" onChange={v => onChange({ ...c, duration: v })} />
+      <Slider label="Intensidad" value={c.amplitude} min={10}  max={100} jump={5} unit="mmHg" color={U.toco} onChange={v => onChange({ ...c, amplitude: v })} />
     </EventCard>
   )
 }
@@ -2866,11 +2888,6 @@ function YAxis({ paper }: { paper: boolean }) {
   )
 }
 
-// ── Splash screen ─────────────────────────────────────────
-// Portada animada al cargar: la esfera del logo entra con un pulso de
-// brillo y, debajo, un trazado CTG (FCF cian + TOCO ámbar) se "dibuja"
-// solo (stroke-dasharray con pathLength=1, cross-browser sin medir el
-// path real). Se desvanece a los ~1.7s dejando ver el editor.
 // ── Bienvenida: punto de entrada al abrir la app ───────────
 function WelcomeScreen({ onAssisted, onBlank, onImport }: {
   onAssisted: () => void; onBlank: () => void; onImport: () => void
@@ -2883,23 +2900,18 @@ function WelcomeScreen({ onAssisted, onBlank, onImport }: {
   }, [onBlank])
 
   const options = [
-    { icon: '✦', title: 'Crear desde una descripción', desc: 'Eliges basal, variabilidad, contracciones y tipo de desaceleración; el motor arma el trazado y después lo ajustas.', onClick: onAssisted, primary: true },
-    { icon: '✎', title: 'Empezar en blanco', desc: 'Abres un trazado normal vacío y agregas cada elemento a mano.', onClick: onBlank, primary: false },
-    { icon: '↑', title: 'Importar un caso', desc: 'Cargas un archivo JSON exportado antes para seguir trabajándolo.', onClick: onImport, primary: false },
+    { icon: SlidersHorizontal, title: 'Crear desde una descripción', desc: 'Eliges basal, variabilidad, contracciones y tipo de desaceleración; el motor arma el trazado y después lo ajustas.', onClick: onAssisted, primary: true },
+    { icon: SquarePen, title: 'Empezar en blanco', desc: 'Abres un trazado normal vacío y agregas cada elemento a mano.', onClick: onBlank, primary: false },
+    { icon: FolderOpen, title: 'Importar un caso', desc: 'Cargas un archivo JSON exportado antes para seguir trabajándolo.', onClick: onImport, primary: false },
   ]
 
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 40, display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'rgba(15,23,42,0.55)', padding: 16 }}>
+      background: SCRIM, padding: 16 }}>
       <div role="dialog" aria-modal="true" aria-labelledby="welcome-title"
         className="w-full rounded-2xl border shadow-2xl" style={{ maxWidth: 520, background: U.panelBg, borderColor: U.borderStrong, padding: 28 }}>
-        <div className="flex items-center gap-3 mb-2">
-          <img src="/logo-icon.png" alt="" width={36} height={36} style={{ borderRadius: 8 }} />
-          <h1 id="welcome-title" className="text-lg font-bold" style={{ color: U.headerText }}>
-            CTG <span style={{ color: U.accent }}>Creator</span>
-          </h1>
-        </div>
-        <p className="text-sm mb-5" style={{ color: U.textMuted }}>
+        <h1 id="welcome-title" className="mb-3"><Brand size={46} color={U.headerText} /></h1>
+        <p className="text-lead mb-5" style={{ color: U.textMuted }}>
           Crea trazados de cardiotocografía para docencia y simulación clínica. ¿Cómo quieres empezar?
         </p>
         <div className="flex flex-col gap-2.5">
@@ -2907,10 +2919,10 @@ function WelcomeScreen({ onAssisted, onBlank, onImport }: {
             <button key={o.title} onClick={o.onClick}
               className="flex items-start gap-3 text-left rounded-xl border px-4 py-3 transition-colors"
               style={{ borderColor: o.primary ? U.accent : U.borderStrong, background: o.primary ? U.segActiveBg : U.cardBg }}>
-              <span className="text-lg leading-none mt-0.5" style={{ color: U.accent, width: 20, textAlign: 'center' }}>{o.icon}</span>
+              <o.icon size={20} className="shrink-0 mt-0.5" style={{ color: U.accent }} />
               <span>
-                <span className="block text-sm font-semibold" style={{ color: U.headerText }}>{o.title}</span>
-                <span className="block text-[12px] mt-0.5" style={{ color: U.textMuted }}>{o.desc}</span>
+                <span className="title block text-lead" style={{ color: U.headerText }}>{o.title}</span>
+                <span className="block text-ui mt-0.5" style={{ color: U.textMuted }}>{o.desc}</span>
               </span>
             </button>
           ))}
@@ -2920,44 +2932,25 @@ function WelcomeScreen({ onAssisted, onBlank, onImport }: {
   )
 }
 
+// ── Portada al cargar: el logo y un trazado que se dibuja una vez ──
 function SplashScreen({ visible }: { visible: boolean }) {
-  // Estilos de layout inline (no clases Tailwind): este overlay debe cubrir
-  // la pantalla siempre, incluso si el CDN de Tailwind tarda en cargar o falla.
   return (
-    <div
-      style={{
-        position: 'fixed', inset: 0, zIndex: 50,
-        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-        background: '#0B1120', opacity: visible ? 1 : 0, pointerEvents: visible ? 'auto' : 'none',
-        transition: 'opacity 500ms ease',
-      }}
-    >
+    <div className="flex flex-col items-center justify-center px-6 text-center"
+      style={{ position: 'fixed', inset: 0, zIndex: 50, background: STAGE, color: ON_STAGE.text,
+        opacity: visible ? 1 : 0, pointerEvents: visible ? 'auto' : 'none', transition: 'opacity 500ms ease' }}>
       <style>{`
-        @keyframes splashPop  { 0% { transform: scale(0.75); opacity: 0 } 60% { transform: scale(1.06); opacity: 1 } 100% { transform: scale(1); opacity: 1 } }
-        @keyframes splashGlow { 0%,100% { filter: drop-shadow(0 0 6px rgba(34,211,238,0.35)) } 50% { filter: drop-shadow(0 0 22px rgba(34,211,238,0.65)) } }
         @keyframes splashDraw { to { stroke-dashoffset: 0 } }
-        @keyframes splashFadeUp { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: translateY(0) } }
-        .splash-logo       { animation: splashPop 0.6s cubic-bezier(.2,.9,.3,1.3) both, splashGlow 2.2s ease-in-out 0.6s infinite; }
-        .splash-trace-cyan  { stroke-dasharray: 1; stroke-dashoffset: 1; animation: splashDraw 1.1s 0.35s cubic-bezier(.4,0,.2,1) forwards; }
-        .splash-trace-amber { stroke-dasharray: 1; stroke-dashoffset: 1; animation: splashDraw 1.1s 0.55s cubic-bezier(.4,0,.2,1) forwards; }
-        .splash-word    { opacity: 0; animation: splashFadeUp 0.5s 0.9s ease-out forwards; }
-        .splash-credit  { opacity: 0; animation: splashFadeUp 0.5s 1.2s ease-out forwards; }
+        .splash-trace { stroke-dasharray: 1; stroke-dashoffset: 1; animation: splashDraw 1.6s 0.2s cubic-bezier(.4,0,.2,1) forwards; }
+        @media (prefers-reduced-motion: reduce) { .splash-trace { animation: none; stroke-dashoffset: 0; } }
       `}</style>
-      <img src="/logo-icon.png" alt="CTG Creator" width={120} height={120} className="splash-logo" />
-      <svg viewBox="0 0 400 60" width={260} height={40} style={{ marginTop: 18 }}>
-        <path d="M0,30 L60,30 L75,8 L90,52 L105,30 L160,30 L178,14 L192,46 L206,30 L400,30"
-          fill="none" stroke="#22d3ee" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round"
-          pathLength={1} className="splash-trace-cyan" />
-        <path d="M0,52 L120,52 Q170,20 220,20 Q270,20 320,52 L400,52"
-          fill="none" stroke="#f59e0b" strokeWidth={3} strokeLinecap="round"
-          pathLength={1} className="splash-trace-amber" />
+      <img src="/logo.svg" alt="" width={132} height={132} />
+      <p className="brand" style={{ marginTop: 18, fontSize: 28 }}>CTG Creator</p>
+      <svg viewBox="0 0 400 60" width={260} height={40} aria-hidden="true" style={{ margin: '14px 0' }} fill="none" strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round">
+        <path d="M0,22 C40,18 60,26 100,21 C140,17 150,24 170,22 C195,22 205,46 228,46 S258,22 284,21 C320,17 350,26 400,21"
+          stroke="#6fd3e4" pathLength={1} className="splash-trace" />
+        <path d="M0,57 L120,57 C150,57 155,36 178,36 S208,57 236,57 L400,57" stroke="#f3b04c" pathLength={1} className="splash-trace" />
       </svg>
-      <div className="splash-word" style={{ marginTop: 14, fontSize: 20, fontWeight: 700, color: '#fff', letterSpacing: 1 }}>
-        CTG <span style={{ color: '#22d3ee' }}>Creator</span>
-      </div>
-      <div className="splash-credit" style={{ marginTop: 6, fontSize: 10.5, color: 'rgba(148,163,184,0.75)', textAlign: 'center' }}>
-        Herramienta educativa de simulación CTG · Desarrollado por Emmanuel Andrades, Universidad de Talca
-      </div>
+      <p className="text-lead" style={{ color: ON_STAGE.muted }}>Emmanuel Andrades<br />Universidad de Talca</p>
     </div>
   )
 }
@@ -2969,13 +2962,13 @@ function Segmented({ label, value, options, onChange }: {
   const U = useUI()
   return (
     <div className="flex items-center gap-2" role="group" aria-label={label}>
-      <span className="text-[11px]" style={{ color: U.textMuted }}>{label}</span>
+      <span className="text-note" style={{ color: U.textMuted }}>{label}</span>
       <div className="flex rounded-lg border overflow-hidden" style={{ borderColor: U.borderStrong }}>
         {options.map((o, i) => (
           <button key={o.value} onClick={() => onChange(o.value)} aria-pressed={o.value === value}
-            className="px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors"
+            className="px-3 py-2 text-ui font-semibold whitespace-nowrap transition-colors"
             style={{
-              background: o.value === value ? U.accent : U.cardBg, color: o.value === value ? '#ffffff' : U.textMuted,
+              background: o.value === value ? U.accent : U.cardBg, color: o.value === value ? U.onPrimary : U.textMuted,
               borderLeft: i ? `1px solid ${U.borderStrong}` : undefined,
             }}
           >{o.label}</button>
@@ -3007,38 +3000,38 @@ function InstructorPanel({ sim, onChange }: { sim: LiveSim; onChange: () => void
   const per10 = rhythm.every ? Math.round(10 / rhythm.every) : 0
   const run = (action: () => void) => { action(); onChange() }
   return (
-    <aside className="shrink-0 border-l overflow-y-auto px-3.5 pb-3" aria-label="Panel del instructor"
+    <aside className="shrink-0 border-l overflow-y-auto px-3.5 py-3" aria-label="Panel del instructor"
       style={{ width: 288, background: U.panelBg, borderColor: U.border }}>
       <SectionTitle>Lanzar ahora</SectionTitle>
       <div className="grid grid-cols-2 gap-1.5">
         {LIVE_EVENTS.map(e => (
           <button key={e.type} onClick={() => run(() => launchLive(sim, e.type))}
-            className="rounded-lg border px-2 pt-1.5 pb-1 text-[11px] font-semibold text-left transition-colors"
+            className="rounded-lg border px-2 pt-1.5 pb-1 text-note font-semibold text-left transition-colors"
             style={{ borderColor: U.borderStrong, background: U.cardBg, color: U.text }}>
             <Thumb picture={e.picture} />
             {e.label}
           </button>
         ))}
       </div>
-      <p className="text-[11px] mt-1.5" style={{ color: U.textFaint }}>Precoz y quimiorreceptora se acoplan a la próxima contracción.</p>
+      <p className="text-note mt-1.5" style={{ color: U.textFaint }}>Precoz y quimiorreceptora se acoplan a la próxima contracción.</p>
 
-      <SectionTitle color={U.accent}>Frecuencia cardíaca fetal</SectionTitle>
-      <Slider label="FCF Basal" value={Math.round(goal.baseline)} min={60} max={210} jump={5} unit="lpm" color={U.fhrText}
+      <SectionTitle>Frecuencia cardíaca fetal</SectionTitle>
+      <Slider label="FCF Basal" value={Math.round(goal.baseline)} min={60} max={210} jump={5} unit="lpm" color={U.fhr}
         onChange={v => run(() => steerLive(sim, { baseline: v }))} />
-      <Slider label="Variabilidad" value={varAmp} min={0} max={90} step={0.5} jump={1} unit="lpm" color={varColor(varAmp)}
+      <Slider label="Variabilidad" value={varAmp} min={0} max={90} step={0.5} jump={1} unit="lpm" color={U.fhr}
         note={varLabel(varAmp)} onChange={v => run(() => steerLive(sim, { varAmp: v }))} />
       {plan.cycling && (
-        <p className="text-[11px] mb-1" style={{ color: U.textFaint }}>
+        <p className="text-note mb-1" style={{ color: U.textFaint }}>
           {resting ? 'Feto en reposo. ' : ''}Si cambias la variabilidad, se apaga el reposo y actividad del caso.
         </p>
       )}
 
-      <SectionTitle color={TOCO_COLOR}>Contracciones</SectionTitle>
-      <Slider label="Frecuencia en 10 min" value={per10} min={0} max={8} color={TOCO_COLOR}
+      <SectionTitle>Contracciones</SectionTitle>
+      <Slider label="Frecuencia en 10 min" value={per10} min={0} max={8} color={U.toco}
         note={per10 === 0 ? 'Sin contracciones' : per10 > 5 ? 'Taquisistolia' : undefined} onChange={v => run(() => setFrequency(sim, v))} />
-      <Slider label="Intensidad" value={rhythm.amplitude} min={20} max={100} jump={5} unit="mmHg" color={TOCO_COLOR}
+      <Slider label="Intensidad" value={rhythm.amplitude} min={20} max={100} jump={5} unit="mmHg" color={U.toco}
         onChange={v => run(() => setIntensity(sim, v))} />
-      <p className="text-[11px]" style={{ color: U.textFaint }}>Cambian las que aún no empiezan. Las quimiorreceptoras y precoces pendientes las siguen.</p>
+      <p className="text-note" style={{ color: U.textFaint }}>Cambian las que aún no empiezan. Las quimiorreceptoras y precoces pendientes las siguen.</p>
     </aside>
   )
 }
@@ -3047,7 +3040,7 @@ function InstructorPanel({ sim, onChange }: { sim: LiveSim; onChange: () => void
 function ComingList({ sim, caseEnd, onChange }: { sim: LiveSim; caseEnd: number; onChange: () => void }) {
   const U = useUI()
   const { current, coming } = livePlan(sim), now = liveNow(sim)
-  const end: PlanItem = { start: caseEnd, end: caseEnd, label: 'Fin del caso', detail: 'sigue con los últimos valores', color: U.textMuted, without: {} }
+  const end: PlanItem = { start: caseEnd, end: caseEnd, label: 'Fin del caso', detail: 'sigue con los últimos valores', signal: null, without: {} }
   const items = now < caseEnd ? [...coming, end].sort((a, b) => a.start - b.start) : coming
   const listRef = useRef<HTMLOListElement>(null)
   const first = items[0] && `${items[0].label} ${items[0].start}`
@@ -3055,25 +3048,24 @@ function ComingList({ sim, caseEnd, onChange }: { sim: LiveSim; caseEnd: number;
   return (
     <section className="flex items-stretch gap-3 px-3 pb-3 shrink-0" aria-label="Lo que viene">
       <div className="shrink-0 flex flex-col justify-center" style={{ width: 150 }}>
-        <p className="text-xs font-bold" style={{ color: U.headerText }}>Lo que viene</p>
-        <p className="text-[11px] leading-tight" style={{ color: U.textMuted }}>
+        <p className="title text-lead" style={{ color: ON_STAGE.text }}>Lo que viene</p>
+        <p className="text-note leading-tight" style={{ color: ON_STAGE.muted }}>
           {current.length ? `Ahora: ${current.map(i => i.label.toLowerCase()).join(', ')}` : 'Ahora: sin eventos'}
         </p>
       </div>
       <ol ref={listRef} className="flex-1 min-w-0 flex gap-2 overflow-x-auto pb-1">
-        {items.length === 0 && <li className="self-center text-[11px]" style={{ color: U.textMuted }}>Nada pendiente: el trazado sigue con los valores del panel.</li>}
+        {items.length === 0 && <li className="self-center text-note" style={{ color: ON_STAGE.muted }}>Nada pendiente: el trazado sigue con los valores del panel.</li>}
         {items.map((i, k) => (
           <li key={`${i.label}-${i.start.toFixed(3)}-${k}`} className="shrink-0 flex items-start gap-1 rounded-lg border pl-2.5 pr-1 py-1.5"
             style={{ background: U.cardBg, borderColor: U.border, paddingRight: i === end ? 10 : undefined }}>
             <div className="whitespace-nowrap leading-tight">
-              <p className="text-[11px] tabular-nums" style={{ color: U.textMuted }}>min {clockText(i.start * 60)}</p>
-              <p className="text-xs font-semibold" style={{ color: i.color }}>{i.label}</p>
-              <p className="text-[11px]" style={{ color: U.textMuted }}>{i.detail}</p>
+              <p className="text-note tabular-nums" style={{ color: U.textMuted }}>min {clockText(i.start * 60)}</p>
+              <p className="text-ui font-semibold" style={{ color: i.signal ? U[`${i.signal}Text`] : U.text }}>{i.label}</p>
+              <p className="text-note" style={{ color: U.textMuted }}>{i.detail}</p>
             </div>
             {i !== end && (
-              <button onClick={() => { changeLive(sim, i.without); onChange() }} title="Quitar antes de que aparezca"
-                aria-label={`Quitar ${i.label.toLowerCase()} del minuto ${clockText(i.start * 60)}`}
-                className="text-base leading-none px-1.5 py-1 hover:text-red-500 transition-colors" style={{ color: U.textFaint }}>×</button>
+              <IconButton icon={X} label="Quitar antes de que aparezca" name={`Quitar ${i.label.toLowerCase()} del minuto ${clockText(i.start * 60)}`}
+                onClick={() => { changeLive(sim, i.without); onChange() }} />
             )}
           </li>
         ))}
@@ -3132,7 +3124,7 @@ function useLiveCanvas(samples: () => LiveSample[] | null, cmPerMin: number, pap
   }
   const view = (
     <div ref={areaRef} className={`w-full h-full flex overflow-hidden ${slide ? 'items-start' : 'items-center'}`}>
-      <canvas ref={canvasRef} {...handlers} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 8, touchAction: slide ? 'none' : undefined }} />
+      <canvas ref={canvasRef} {...handlers} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 2, touchAction: slide ? 'none' : undefined }} />
     </div>
   )
   return { view, draw, past: back !== null, toPresent: () => { grab.current = null; setBack(null) } }
@@ -3259,11 +3251,11 @@ function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: Sa
   const caseOver = sim.clock >= duration * 60
   const status = caseOver ? 'Caso terminado: sigue con los últimos valores'
     : running ? 'En curso' : sim.clock > 0 ? 'En pausa' : 'Listo para iniciar'
-  const secondary = 'disabled:opacity-50 inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors'
+  const secondary = 'disabled:opacity-50 inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-ui font-semibold whitespace-nowrap transition-colors'
   const secondaryStyle = { borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col" role="dialog" aria-label="Simulación en vivo" style={{ background: U.appBg }}>
+    <div className="fixed inset-0 z-40 flex flex-col" role="dialog" aria-label="Simulación en vivo" style={{ background: STAGE }}>
       <div className="px-4 py-2.5 border-b flex items-center gap-5 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
         <button className={secondary} style={secondaryStyle}
           onClick={() => {
@@ -3274,16 +3266,16 @@ function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: Sa
           <ArrowLeft size={14} /> Volver al editor
         </button>
         <div className="min-w-0">
-          <p className="text-sm font-bold truncate" style={{ color: U.headerText }}>{scenario.name || 'Simulación en vivo'}</p>
-          <p className="text-[11px]" style={{ color: U.textMuted }}>{status} · caso de {duration} min</p>
+          <p className="text-lead font-bold truncate" style={{ color: U.headerText }}>{scenario.name || 'Simulación en vivo'}</p>
+          <p className="text-note" style={{ color: U.textMuted }}>{status} · caso de {duration} min</p>
         </div>
         {session && sending !== 'over' ? (
           <button onClick={connectStudents} title="Mostrar el código en grande"
             className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg border text-left" style={{ borderColor: U.borderStrong, background: U.cardBg }}>
-            <span className="rounded-full shrink-0" style={{ width: 8, height: 8, background: sending === 'lost' ? '#ef4444' : '#16a34a' }} />
+            {sending === 'lost' ? <WifiOff size={18} className="shrink-0" style={{ color: U.warn }} /> : <Wifi size={18} className="shrink-0" style={{ color: U.headerText }} />}
             <span>
-              <span className="block text-sm font-bold tabular-nums leading-tight" style={{ color: U.headerText }}>Código {spacedCode(session.code)}</span>
-              <span className="block text-[11px] leading-tight" style={{ color: sending === 'lost' ? '#b91c1c' : U.textMuted }}>
+              <span className="block text-lead font-bold tabular-nums leading-tight" style={{ color: U.headerText }}>Código {spacedCode(session.code)}</span>
+              <span className="block text-note leading-tight" style={{ color: sending === 'lost' ? U.warn : U.textMuted }}>
                 {sending === 'lost' ? 'Sin internet: los estudiantes no ven lo nuevo' : 'Transmitiendo a los estudiantes'}
               </span>
             </span>
@@ -3296,13 +3288,13 @@ function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: Sa
         <div className="ml-auto flex items-baseline gap-6 tabular-nums" style={{ color: U.headerText }}>
           {[
             { name: 'FCF', value: shown.fhr, unit: 'lpm', color: U.fhrText },
-            { name: 'TOCO', value: shown.toco, unit: 'mmHg', color: TOCO_COLOR },
+            { name: 'TOCO', value: shown.toco, unit: 'mmHg', color: U.tocoText },
             { name: 'Tiempo', value: shown.time, unit: '', color: U.headerText },
           ].map(n => (
             <div key={n.name} className="flex items-baseline gap-1.5">
-              <span className="text-[11px]" style={{ color: U.textMuted }}>{n.name}</span>
+              <span className="text-note" style={{ color: U.textMuted }}>{n.name}</span>
               <span className="text-2xl font-bold leading-none text-right" style={{ color: n.color, minWidth: '1.8em' }}>{n.value}</span>
-              {n.unit && <span className="text-[11px]" style={{ color: U.textMuted }}>{n.unit}</span>}
+              {n.unit && <span className="text-note" style={{ color: U.textMuted }}>{n.unit}</span>}
             </div>
           ))}
         </div>
@@ -3316,11 +3308,11 @@ function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: Sa
         <InstructorPanel sim={sim} onChange={() => replan(n => n + 1)} />
       </div>
 
-      <div className="px-4 py-2.5 border-t flex items-center gap-x-5 gap-y-2 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
+      <div className="px-3 py-2.5 border-t flex items-center gap-x-3 gap-y-2 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
         <div className="flex items-center gap-2">
           <button onClick={() => setRunning(r => !r)}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-white text-xs font-semibold transition-colors"
-            style={{ background: U.exportPrimaryBg, minWidth: 112 }}>
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-ui font-semibold transition-colors"
+            style={{ background: U.exportPrimaryBg, color: U.onPrimary, minWidth: 112 }}>
             {running ? <><Pause size={14} /> Pausar</> : <><Play size={14} /> {sim.clock > 0 ? 'Continuar' : 'Iniciar'}</>}
           </button>
           <button className={secondary} style={secondaryStyle}
@@ -3365,19 +3357,19 @@ function CodeDialog({ code, onClose }: { code: string; onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(15,23,42,0.55)' }} onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: SCRIM }} onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="Código para los estudiantes" onClick={e => e.stopPropagation()}
         className="w-full rounded-2xl border shadow-2xl text-center" style={{ maxWidth: 760, background: U.panelBg, borderColor: U.borderStrong, padding: 'clamp(24px, 5vw, 48px)' }}>
         <p style={{ color: U.textMuted, fontSize: 'clamp(16px, 2.4vw, 24px)' }}>Entra a</p>
         <p className="font-bold break-all" style={{ color: U.headerText, fontSize: 'clamp(20px, 4vw, 38px)' }}>{window.location.host}</p>
         <p className="mt-6" style={{ color: U.textMuted, fontSize: 'clamp(16px, 2.4vw, 24px)' }}>Elige Estudiante y escribe el código</p>
-        <p className="font-bold tabular-nums whitespace-nowrap" style={{ color: U.accent, fontSize: 'clamp(52px, 13vw, 132px)', lineHeight: 1.15 }}>{spacedCode(code)}</p>
+        <p className="figure tabular-nums whitespace-nowrap" style={{ color: U.accent, fontSize: 'clamp(52px, 13vw, 132px)', lineHeight: 1.15 }}>{spacedCode(code)}</p>
         <div className="flex justify-center gap-3 mt-7 flex-wrap">
-          <button onClick={copy} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-sm font-semibold"
+          <button onClick={copy} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-lead font-semibold"
             style={{ borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }}>
             {copied ? <><Check size={16} /> Enlace copiado</> : <><Copy size={16} /> Copiar enlace directo</>}
           </button>
-          <button autoFocus onClick={onClose} className="px-5 py-2.5 rounded-lg text-sm font-semibold text-white" style={{ background: U.exportPrimaryBg }}>Listo</button>
+          <button autoFocus onClick={onClose} className="px-5 py-2.5 rounded-lg text-lead font-semibold" style={{ background: U.exportPrimaryBg, color: U.onPrimary }}>Listo</button>
         </div>
       </div>
     </div>
@@ -3434,42 +3426,43 @@ function StudentScreen({ connect, onLeave }: {
     return () => { gone = true; lock?.release(); document.removeEventListener('visibilitychange', keepOn) }
   }, [])
 
-  const button = 'inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold text-white'
+  const button = 'inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-lead font-semibold shadow-lg'
+  const light = { background: '#ffffff', color: INK }
   if (status === 'over') return (
-    <div className="flex flex-col items-center justify-center gap-6 px-6 text-center" style={{ background: '#050816', height: '100dvh' }}>
-      <p className="text-2xl font-bold" style={{ color: '#f8fafc' }}>La simulación terminó</p>
-      <button className={button} style={{ background: '#0891b2' }} onClick={() => onLeave?.()}>Volver al inicio</button>
+    <div className="flex flex-col items-center justify-center gap-6 px-6 text-center" style={{ background: STAGE, height: '100dvh' }}>
+      <p className="title text-2xl" style={{ color: ON_STAGE.text }}>La simulación terminó</p>
+      <button className={button} style={light} onClick={() => onLeave?.()}>Volver al inicio</button>
     </div>
   )
 
   const big = 'min(13vh, 10.5vw, 170px)', small = 'clamp(12px, 2.6vh, 30px)'
   return (
-    <div className="flex flex-col overflow-hidden select-none" style={{ background: '#050816', height: '100dvh', cursor: pointer ? 'default' : 'none' }}>
+    <div className="flex flex-col overflow-hidden select-none" style={{ background: STAGE, height: '100dvh', cursor: pointer ? 'default' : 'none' }}>
       <div className="shrink-0 flex items-end justify-between px-[3vw] py-[2vh] tabular-nums" style={{ gap: '3vw' }}>
         {[
-          { name: 'FCF', unit: 'lpm', value: n?.fhr, color: '#6EE7FF' },
-          { name: 'TOCO', unit: 'mmHg', value: n?.toco, color: '#fbbf24' },
-          { name: 'Tiempo', unit: '', value: n?.time, color: '#f8fafc' },
+          { name: 'FCF', unit: 'lpm', value: n?.fhr, color: '#6fd3e4' },
+          { name: 'TOCO', unit: 'mmHg', value: n?.toco, color: '#f3b04c' },
+          { name: 'Tiempo', unit: '', value: n?.time, color: ON_STAGE.text },
         ].map(({ name, unit, value, color }) => (
           <div key={name} style={{ color }}>
-            <p style={{ fontSize: small, lineHeight: 1.2 }}>{name} {unit && <span style={{ opacity: 0.75 }}>{unit}</span>}</p>
-            <p className="font-bold" style={{ fontSize: big, lineHeight: 1 }}>{value ?? '---'}</p>
+            <p style={{ fontSize: small, lineHeight: 1.2, color: ON_STAGE.muted }}>{unit ? `${name}, ${unit}` : name}</p>
+            <p className="figure" style={{ fontSize: big, lineHeight: 1 }}>{value ?? '---'}</p>
           </div>
         ))}
       </div>
       <div className="flex-1 min-h-0 px-3 pb-3 relative">
         {view}
-        {!n && <p className="absolute inset-0 flex items-center justify-center" style={{ color: '#94a3b8', fontSize: small }}>Esperando la señal del monitor</p>}
+        {!n && <p className="absolute inset-0 flex items-center justify-center" style={{ color: ON_STAGE.muted, fontSize: small }}>Esperando la señal del monitor</p>}
         <div className="absolute top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 whitespace-nowrap">
-          {status === 'lost' && <p role="status" className="px-4 py-2 rounded-lg text-sm font-semibold text-white" style={{ background: '#b91c1c' }}>Sin señal. Reconectando…</p>}
-          {past && <button onClick={toPresent} className={button} style={{ background: '#b45309' }}><SkipForward size={16} /> Volver al presente</button>}
+          {status === 'lost' && <p role="status" className="px-4 py-2 rounded-lg text-lead font-semibold text-white" style={{ background: uiThemeLight.warn }}>Sin señal. Reconectando…</p>}
+          {past && <button onClick={toPresent} className={button} style={{ background: INK, color: '#ffffff' }}><SkipForward size={16} /> Volver al presente</button>}
         </div>
       </div>
       {pointer && (
         <div className="fixed bottom-6 right-6 flex gap-3">
-          {onLeave && <button onClick={() => onLeave()} className={button} style={{ background: '#475569' }}><LogOut size={16} /> Salir</button>}
+          {onLeave && <button onClick={() => onLeave()} className={button} style={light}><LogOut size={16} /> Salir</button>}
           {!document.fullscreenElement && document.documentElement.requestFullscreen && (
-            <button onClick={() => { document.documentElement.requestFullscreen(); setPointer(false) }} className={button} style={{ background: '#0891b2' }}>
+            <button onClick={() => { document.documentElement.requestFullscreen(); setPointer(false) }} className={button} style={light}>
               <Maximize size={16} /> Pantalla completa
             </button>
           )}
@@ -3513,24 +3506,20 @@ function StartScreen({ note, onStudent, onInstructor }: { note?: string; onStude
       onInstructor()
     } catch { setError('No se pudo conectar. Revisa la conexión a internet e inténtalo de nuevo.') } finally { setBusy(false) }
   }
-  const field = 'w-full rounded-lg border px-4 outline-none focus:ring-2 focus:ring-cyan-600'
+  const field = 'w-full rounded-lg border px-4'
   const fieldStyle = { borderColor: U.inputBorder, background: U.inputBg, color: U.inputText }
 
   return (
-    <div className="flex items-center justify-center p-4 overflow-y-auto" style={{ minHeight: '100dvh', background: U.appBg }}>
+    <div className="flex items-center justify-center p-4 overflow-y-auto" style={{ minHeight: '100dvh', background: STAGE }}>
       <main className="w-full rounded-2xl border shadow-xl" style={{ maxWidth: 420, background: U.panelBg, borderColor: U.borderStrong, padding: 28 }}>
-        <div className="flex items-center gap-3 mb-6">
-          <img src="/logo-icon.png" alt="" width={44} height={44} style={{ borderRadius: 10 }} />
-          <div>
-            <h1 className="text-xl font-bold leading-tight" style={{ color: U.headerText }}>CTG <span style={{ color: U.accent }}>Creator</span></h1>
-            <p className="text-xs" style={{ color: U.textMuted }}>Simulación de cardiotocografía</p>
-          </div>
-        </div>
+        <h1 className="mb-6">
+          <Brand size={56} color={U.headerText}><span className="block text-ui font-normal" style={{ color: U.textMuted }}>Simulación de cardiotocografía</span></Brand>
+        </h1>
         <div className="grid grid-cols-2 rounded-lg p-1 mb-5" role="group" aria-label="Entrar como" style={{ background: U.border }}>
           {([['student', 'Estudiante'], ['instructor', 'Instructor']] as const).map(([value, label]) => (
             <button key={value} type="button" aria-pressed={role === value} onClick={() => { setRole(value); setError('') }}
-              className="py-2.5 rounded-md text-sm font-semibold transition-colors"
-              style={role === value ? { background: U.cardBg, color: U.accentActive, boxShadow: '0 1px 3px rgba(15,23,42,0.18)' } : { color: U.textMuted }}>
+              className="py-2.5 rounded-md text-lead font-semibold transition-colors"
+              style={role === value ? { background: U.cardBg, color: U.accentActive, boxShadow: '0 1px 3px rgba(18,40,74,0.25)' } : { color: U.textMuted }}>
               {label}
             </button>
           ))}
@@ -3538,31 +3527,31 @@ function StartScreen({ note, onStudent, onInstructor }: { note?: string; onStude
         <form onSubmit={submit}>
           {role === 'student' ? (
             <label className="block">
-              <span className="block text-sm font-semibold mb-1.5" style={{ color: U.text }}>Código de la simulación</span>
+              <span className="block text-lead font-semibold mb-1.5" style={{ color: U.text }}>Código de la simulación</span>
               <input autoFocus value={spacedCode(code).trim()} onChange={e => { setCode(cleanCode(e.target.value)); setError('') }}
                 inputMode="numeric" autoComplete="off" placeholder="000 000" aria-describedby="start-note"
-                className={`${field} py-3 text-3xl font-bold text-center tabular-nums`} style={{ ...fieldStyle, letterSpacing: '0.08em' }} />
+                className={`${field} py-3 text-3xl figure text-center tabular-nums`} style={{ ...fieldStyle, letterSpacing: '0.06em' }} />
             </label>
           ) : known ? (
-            <p className="text-sm" style={{ color: U.text }}>
+            <p className="text-lead" style={{ color: U.text }}>
               Este computador ya tiene la clave.{' '}
               <button type="button" className="underline font-semibold" style={{ color: U.accentActive }} onClick={() => { forgetInstructor(); setKnown(false) }}>Olvidarla</button>
             </p>
           ) : (
             <>
               <label className="block">
-                <span className="block text-sm font-semibold mb-1.5" style={{ color: U.text }}>Clave de instructor</span>
+                <span className="block text-lead font-semibold mb-1.5" style={{ color: U.text }}>Clave de instructor</span>
                 <input autoFocus type="password" autoComplete="current-password" value={key} onChange={e => { setKey(e.target.value); setError('') }}
                   aria-describedby="start-note" className={`${field} py-3 text-base`} style={fieldStyle} />
               </label>
-              <label className="flex items-center gap-2 mt-3 text-sm" style={{ color: U.text }}>
+              <label className="flex items-center gap-2 mt-3 text-lead" style={{ color: U.text }}>
                 <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} style={{ width: 16, height: 16, accentColor: U.accent }} />
                 Recordar en este computador
               </label>
             </>
           )}
-          <p id="start-note" role="alert" className="text-sm mt-3" style={{ color: '#b91c1c', minHeight: 20 }}>{error}</p>
-          <button disabled={busy} className="w-full mt-2 py-3 rounded-lg text-sm font-semibold text-white disabled:opacity-60" style={{ background: U.accentActive }}>
+          <p id="start-note" role="alert" className="text-lead mt-3" style={{ color: U.warn, minHeight: 20 }}>{error}</p>
+          <button disabled={busy} className="w-full mt-2 py-3 rounded-lg text-lead font-semibold disabled:opacity-60" style={{ background: U.exportPrimaryBg, color: U.onPrimary }}>
             {busy ? 'Entrando…' : role === 'student' ? 'Ver el trazado' : 'Entrar'}
           </button>
         </form>
@@ -3575,17 +3564,17 @@ function StartScreen({ note, onStudent, onInstructor }: { note?: string; onStude
 function ResumeDialog({ saved, onResume, onDiscard }: { saved: SavedLive; onResume: () => void; onDiscard: () => void }) {
   const U = useUI()
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 45, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(15,23,42,0.55)', padding: 16 }}>
+    <div style={{ position: 'fixed', inset: 0, zIndex: 45, display: 'flex', alignItems: 'center', justifyContent: 'center', background: SCRIM, padding: 16 }}>
       <div role="dialog" aria-modal="true" aria-labelledby="resume-title" className="w-full rounded-2xl border shadow-2xl"
         style={{ maxWidth: 460, background: U.panelBg, borderColor: U.borderStrong, padding: 28 }}>
         <h2 id="resume-title" className="text-lg font-bold" style={{ color: U.headerText }}>Quedó una simulación sin terminar</h2>
-        <p className="text-sm mt-2" style={{ color: U.textMuted }}>
+        <p className="text-lead mt-2" style={{ color: U.textMuted }}>
           {saved.scenario.name || 'Caso sin nombre'}, detenida en {clockText(saved.sim.clock)}.
           {saved.session && ` Al retomarla, los estudiantes siguen con el código ${spacedCode(saved.session.code)}.`}
         </p>
         <div className="flex gap-3 mt-6">
-          <button autoFocus onClick={onResume} className="flex-1 py-2.5 rounded-lg text-sm font-semibold text-white" style={{ background: U.exportPrimaryBg }}>Retomar</button>
-          <button onClick={onDiscard} className="flex-1 py-2.5 rounded-lg border text-sm font-semibold"
+          <button autoFocus onClick={onResume} className="flex-1 py-2.5 rounded-lg text-lead font-semibold" style={{ background: U.exportPrimaryBg, color: U.onPrimary }}>Retomar</button>
+          <button onClick={onDiscard} className="flex-1 py-2.5 rounded-lg border text-lead font-semibold"
             style={{ borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }}>Borrarla</button>
         </div>
       </div>
@@ -3918,7 +3907,7 @@ function Editor() {
     <UICtx.Provider value={U}>
     <style>{RANGE_CSS}</style>
     {showSplash && <SplashScreen visible={splashVisible} />}
-    {showWelcome && (
+    {showWelcome && !saved && (
       <WelcomeScreen
         onAssisted={() => { setSidebarTab('asistido'); setShowWelcome(false) }}
         onBlank={closeWelcomeBlank}
@@ -3934,41 +3923,34 @@ function Editor() {
           clearSavedLive(); setSaved(null)
         }} />
     )}
-    <div className="flex h-screen overflow-hidden" style={{ background: U.appBg }}>
+    <div className="flex h-screen overflow-hidden" style={{ background: STAGE }}>
 
       {/* ── SIDEBAR ── */}
-      <div className="w-68 shrink-0 flex flex-col border-r overflow-y-auto" style={{ width: 272, background: U.panelBg, borderColor: U.border }}>
+      <div className="w-68 shrink-0 flex flex-col overflow-y-auto relative z-10" style={{ width: 272, background: U.panelBg, boxShadow: '6px 0 22px rgba(4,14,32,0.45)' }}>
 
         {/* Header */}
-        <div className="px-4 py-3.5 border-b" style={{ borderColor: U.border }}>
-          <div className="flex items-center gap-2 mb-1">
-            <img src="/logo-icon.png" alt="" width={26} height={26} style={{ borderRadius: 6 }} />
-            <span className="text-sm font-bold" style={{ color: U.headerText }}>CTG <span style={{ color: U.accent }}>Creator</span></span>
-            <button
-              onClick={() => setDarkUI(v => !v)}
-              title={darkUI ? 'Cambiar a interfaz clara' : 'Cambiar a interfaz oscura'}
-              className="ml-auto text-sm leading-none rounded-md px-1.5 py-1 border transition-colors"
-              style={{ borderColor: U.borderStrong, color: U.textMuted }}
-            >{darkUI ? '☀️' : '🌙'}</button>
-          </div>
+        <div className="pl-3.5 pr-2 pt-3 pb-2 flex items-center justify-between">
+          <Brand size={38} color={U.headerText} />
+          <IconButton icon={darkUI ? Sun : Moon} label={darkUI ? 'Cambiar a interfaz clara' : 'Cambiar a interfaz oscura'} onClick={() => setDarkUI(v => !v)} />
         </div>
 
         {/* Tabs */}
         {/* Modo arriba (Asistido / Manual). Las sub-pestañas de Manual solo aparecen en ese modo. */}
-        <div className="border-b" style={{ borderColor: U.border }}>
-          <div className="flex">
+        <div>
+          <div className="flex gap-6 px-3.5 border-b" style={{ borderColor: U.borderStrong }}>
             {([
               { key: 'asistido', label: 'Asistido', active: sidebarTab === 'asistido', go: () => setSidebarTab('asistido') },
               { key: 'manual',   label: 'Manual',   active: sidebarTab !== 'asistido', go: () => setSidebarTab(lastManualTab) },
             ]).map(m => (
               <button key={m.key} onClick={m.go}
-                className="flex-1 py-2 text-[12px] font-semibold border-b-2 transition-colors"
-                style={{ borderBottomColor: m.active ? U.accent : 'transparent', color: m.active ? U.accentActive : U.textMuted, background: 'transparent' }}
+                aria-pressed={m.active}
+                className={`pt-1.5 pb-2 -mb-px text-lead border-b-[3px] transition-colors ${m.active ? 'title' : ''}`}
+                style={{ borderBottomColor: m.active ? U.accent : 'transparent', color: m.active ? U.accentActive : U.textMuted }}
               >{m.label}</button>
             ))}
           </div>
           {sidebarTab !== 'asistido' && (
-            <div className="grid grid-cols-2 gap-1 px-2 py-2" style={{ background: U.appBg }}>
+            <div className="grid gap-0.5 px-1.5 py-2 border-b" style={{ gridTemplateColumns: 'auto auto', borderColor: U.border }}>
               {([
                 { key: 'trazado',       label: 'General',          count: null },
                 { key: 'contracciones', label: 'Contracciones',    count: contractions.length },
@@ -3978,11 +3960,12 @@ function Editor() {
                 const on = sidebarTab === tab.key
                 return (
                   <button key={tab.key} onClick={() => setSidebarTab(tab.key)}
-                    className="rounded-md px-2 py-1.5 text-[11px] font-semibold border transition-colors whitespace-nowrap"
-                    style={{ background: on ? U.panelBg : 'transparent', borderColor: on ? U.accent : 'transparent', color: on ? U.accentActive : U.textMuted }}
+                    aria-pressed={on}
+                    className="rounded-lg px-2 py-1.5 text-note font-semibold text-left transition-colors whitespace-nowrap"
+                    style={{ background: on ? U.accent : 'transparent', color: on ? U.onPrimary : U.text }}
                   >
                     {tab.label}
-                    {tab.count !== null && <span className="font-normal ml-1" style={{ color: U.textFaint }}>({tab.count})</span>}
+                    {tab.count !== null && <span className="font-normal ml-1.5">{tab.count}</span>}
                   </button>
                 )
               })}
@@ -4010,32 +3993,32 @@ function Editor() {
             {engine === ENGINE ? (
               <div className="mb-3">
                 <button onClick={() => goToVersion(version + 1)}
-                  className="w-full py-2 rounded-lg border text-xs font-semibold transition-colors"
-                  style={{ borderColor: U.accent, color: U.accentActive, background: U.editBg }}
-                >↻  Otra versión</button>
-                <p className="text-[11px] mt-1.5" style={{ color: U.textMuted }}>
+                  className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-2 transition-opacity hover:opacity-70"
+                  style={{ borderColor: U.borderStrong, color: U.accentActive, background: U.cardBg }}
+                ><RefreshCw size={15} /> Otra versión</button>
+                <p className="text-note mt-1.5" style={{ color: U.textMuted }}>
                   Versión {version}
                   {version > 1 && <> · <button onClick={() => goToVersion(version - 1)} className="underline" style={{ color: U.accentActive }}>Volver a la anterior</button></>}
                 </p>
-                <p className="text-[11px] mt-0.5" style={{ color: U.textFaint }}>
+                <p className="text-note mt-0.5" style={{ color: U.textFaint }}>
                   {untouched
                     ? 'Mismo caso, otro dibujo: cambian las ondas y también cada contracción, aceleración y desaceleración.'
                     : 'Cambian las ondas y los detalles de cada forma; las que están en «Natural» pueden tomar otra. Tus contracciones, aceleraciones y desaceleraciones conservan su posición, altura y duración.'}
                 </p>
                 {fromOldEngine && (
-                  <button onClick={() => setEngine(1)} className="text-[11px] mt-1.5 underline" style={{ color: U.accentActive }}>
+                  <button onClick={() => setEngine(1)} className="text-note mt-1.5 underline" style={{ color: U.accentActive }}>
                     Volver al motor anterior
                   </button>
                 )}
               </div>
             ) : (
               <div className="mb-3">
-                <p className="text-[11px] mb-1.5" style={{ color: U.textMuted }}>
+                <p className="text-note mb-1.5" style={{ color: U.textMuted }}>
                   Este caso se hizo con el motor anterior y se ve igual que cuando lo guardaste.
                 </p>
                 <button onClick={() => setEngine(ENGINE)}
-                  className="w-full py-2 rounded-lg border text-xs font-semibold transition-colors"
-                  style={{ borderColor: U.accent, color: U.accentActive, background: U.editBg }}
+                  className="w-full py-2 rounded-lg border text-ui font-semibold transition-colors"
+                  style={{ borderColor: U.borderStrong, color: U.accentActive, background: U.cardBg }}
                 >Usar el motor nuevo</button>
               </div>
             )}
@@ -4043,8 +4026,8 @@ function Editor() {
             <SectionTitle>Reposo y actividad fetal</SectionTitle>
             <CyclingField value={cycling} onChange={setCycling} duration={duration} varAmp={Math.max(...segments.map(s => s.varAmp))} />
 
-            <SectionTitle color={U.accent}>Tramos FCF ({segments.length})</SectionTitle>
-            <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona FCF del trazado para iniciar un tramo nuevo</p>
+            <SectionTitle>Tramos FCF ({segments.length})</SectionTitle>
+            <p className="text-note -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona FCF del trazado para iniciar un tramo nuevo</p>
 
             {segments.map(seg => (
               <div
@@ -4057,23 +4040,20 @@ function Editor() {
                 }}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold" style={{ color: seg.id === activeSegId ? U.accentActive : U.text }}>
+                  <span className="text-ui font-semibold" style={{ color: seg.id === activeSegId ? U.accentActive : U.text }}>
                     {seg.time === 0 ? 'Inicio (min 0)' : `Desde min ${seg.time.toFixed(1)}`}
                   </span>
                   {seg.id !== 0 && (
-                    <button
-                      onClick={ev => { ev.stopPropagation(); removeSeg(seg.id) }}
-                      className="hover:text-red-400 text-sm leading-none transition-colors" style={{ color: U.textFaint }}
-                    >×</button>
+                    <IconButton icon={X} label="Quitar tramo" onClick={() => removeSeg(seg.id)} />
                   )}
                 </div>
-                <div className="flex gap-3 mt-1 flex-wrap">
-                  <span className="text-[11px]" style={{ color: U.fhrText }}>FCF {seg.baseline} lpm</span>
-                  <span className="text-[11px]" style={{ color: varColor(seg.varAmp) }}>
+                <div className="flex gap-x-2.5 mt-1 flex-wrap whitespace-nowrap">
+                  <span className="text-note" style={{ color: U.fhrText }}>FCF {seg.baseline} lpm</span>
+                  <span className="text-note" style={{ color: U.textMuted }}>
                     Var. {seg.varAmp} lpm · {varLabel(seg.varAmp)}
                   </span>
                   {(seg.artifact ?? 0) > 0 && (
-                    <span className="text-[11px]" style={{ color: '#f59e0b' }}>Artef. {seg.artifact}%</span>
+                    <span className="text-note" style={{ color: U.textMuted }}>Artef. {seg.artifact}%</span>
                   )}
                 </div>
               </div>
@@ -4085,32 +4065,32 @@ function Editor() {
                 background: U.editBg,
                 borderColor: U.editBorder
               }}>
-                <p className="text-[11px] font-bold uppercase tracking-widest mb-3" style={{ color: U.accentActive }}>
+                <p className="title text-ui mb-3" style={{ color: U.headerText }}>
                   {activeSeg.time === 0 ? 'Editando: inicio' : `Editando: desde min ${activeSeg.time.toFixed(1)}`}
                 </p>
                 <Slider
                   label="FCF Basal" value={activeSeg.baseline}
-                  min={60} max={210} jump={5} unit="lpm" color={U.fhrText}
+                  min={60} max={210} jump={5} unit="lpm" color={U.fhr}
                   onChange={v => updateSeg('baseline', v)}
                 />
                 <Slider
                   label="Variabilidad (amplitud)" value={activeSeg.varAmp}
                   min={0} max={90} step={0.5} jump={1} unit="lpm"
-                  color={varColor(activeSeg.varAmp)}
+                  color={U.fhr}
                   note={varLabel(activeSeg.varAmp)}
                   onChange={v => updateSeg('varAmp', v)}
                 />
                 <Slider
                   label="STV / textura" value={Math.round((activeSeg.stv ?? 0.35) * 100)}
                   min={0} max={100} step={5} unit="%"
-                  color="#38bdf8"
+                  color={U.fhr}
                   note={stvLabel(activeSeg.stv ?? 0.35)}
                   onChange={v => updateSeg('stv', v / 100)}
                 />
                 <Slider
                   label="Artefacto (pérdida de señal)" value={activeSeg.artifact ?? 0}
                   min={0} max={100} step={5} unit="%"
-                  color={(activeSeg.artifact ?? 0) === 0 ? '#475569' : '#f59e0b'}
+                  color={U.fhr}
                   note={(activeSeg.artifact ?? 0) === 0 ? 'Limpio' : (activeSeg.artifact ?? 0) <= 30 ? 'Leve' : (activeSeg.artifact ?? 0) <= 60 ? 'Moderado' : (activeSeg.artifact ?? 0) < 100 ? 'Marcado' : 'Casi ilegible'}
                   onChange={v => updateSeg('artifact', v)}
                 />
@@ -4123,7 +4103,7 @@ function Editor() {
         {sidebarTab === 'accels' && (
           <div className="flex-1 px-3.5 py-3">
             {accels.length === 0 && (
-              <p className="text-[11px] mb-2" style={{ color: U.textFaint }}>Aceleración: subida ≥ 15 lpm sobre la basal durante ≥ 15 s (feto de término).</p>
+              <p className="text-note mb-2" style={{ color: U.textFaint }}>Aceleración: subida ≥ 15 lpm sobre la basal durante ≥ 15 s (feto de término).</p>
             )}
             {accels.map((a, i) => (
               <AccelCard
@@ -4143,9 +4123,9 @@ function Editor() {
                   return [...a, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: ACCEL_DEFAULT_DURATION, ...newShape(a) }]
                 })
               }}
-              className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-emerald-500 hover:text-emerald-500 transition-colors mt-1"
-              style={{ borderColor: U.dashed, color: U.textMuted }}
-            >+ Agregar aceleración</button>
+              className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-70 mt-1"
+              style={{ borderColor: U.borderStrong, background: U.cardBg, color: U.exportSecondaryText }}
+            ><Plus size={16} /> Agregar aceleración</button>
           </div>
         )}
 
@@ -4183,17 +4163,17 @@ function Editor() {
                   return [...d, { ...blankDecel('variable', nextTime), onset: 8, recovery: defaultRecovery('variable', engine), ...newShape(d) }]
                 })
               }}
-              className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-cyan-500 hover:text-cyan-500 transition-colors mt-1"
-              style={{ borderColor: U.dashed, color: U.textMuted }}
-            >+ Agregar desaceleración</button>
+              className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-70 mt-1"
+              style={{ borderColor: U.borderStrong, background: U.cardBg, color: U.exportSecondaryText }}
+            ><Plus size={16} /> Agregar desaceleración</button>
           </div>
         )}
 
         {/* ── Contracciones tab ── */}
         {sidebarTab === 'contracciones' && (
           <div className="flex-1 px-3.5 py-3">
-            <SectionTitle color="#f59e0b">Motor TOCO · tramos ({tocoSegments.length})</SectionTitle>
-            <p className="text-[11px] -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona TOCO del trazado para iniciar un tramo nuevo</p>
+            <SectionTitle>Motor TOCO · tramos ({tocoSegments.length})</SectionTitle>
+            <p className="text-note -mt-2 mb-2" style={{ color: U.textFaint }}>Haz doble clic en la zona TOCO del trazado para iniciar un tramo nuevo</p>
 
             {tocoSegments.map(seg => (
               <div
@@ -4201,56 +4181,53 @@ function Editor() {
                 onClick={() => setActiveTocoSegId(seg.id)}
                 className="px-3 py-2 rounded-lg mb-1.5 cursor-pointer border transition-all"
                 style={{
-                  borderColor: seg.id === activeTocoSegId ? '#f59e0b' : U.segInactiveBorder,
-                  background:  seg.id === activeTocoSegId ? 'rgba(245,158,11,0.08)' : U.segInactiveBg
+                  borderColor: seg.id === activeTocoSegId ? U.segActiveBorder : U.segInactiveBorder,
+                  background:  seg.id === activeTocoSegId ? U.segActiveBg : U.segInactiveBg
                 }}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold" style={{ color: seg.id === activeTocoSegId ? '#b45309' : U.text }}>
+                  <span className="text-ui font-semibold" style={{ color: seg.id === activeTocoSegId ? U.accentActive : U.text }}>
                     {seg.time === 0 ? 'Inicio (min 0)' : `Desde min ${seg.time.toFixed(1)}`}
                   </span>
                   {seg.id !== 0 && (
-                    <button
-                      onClick={ev => { ev.stopPropagation(); removeTocoSeg(seg.id) }}
-                      className="hover:text-red-400 text-sm leading-none transition-colors" style={{ color: U.textFaint }}
-                    >×</button>
+                    <IconButton icon={X} label="Quitar tramo" onClick={() => removeTocoSeg(seg.id)} />
                   )}
                 </div>
-                <div className="flex gap-3 mt-1">
-                  <span className="text-[11px] text-amber-600">Tono {seg.tone} mmHg</span>
-                  <span className="text-[11px]" style={{ color: U.textFaint }}>Ruido {seg.noise}%</span>
-                  <span className="text-[11px]" style={{ color: U.textFaint }}>Artef. {seg.artifact}%</span>
+                <div className="flex gap-x-2.5 mt-1 flex-wrap whitespace-nowrap">
+                  <span className="text-note" style={{ color: U.tocoText }}>Tono {seg.tone} mmHg</span>
+                  <span className="text-note" style={{ color: U.textFaint }}>Ruido {seg.noise}%</span>
+                  <span className="text-note" style={{ color: U.textFaint }}>Artef. {seg.artifact}%</span>
                 </div>
               </div>
             ))}
 
             {activeTocoSeg && (
-              <div className="mt-3 p-3 rounded-xl border" style={{ background: 'rgba(245,158,11,0.05)', borderColor: 'rgba(245,158,11,0.25)' }}>
-                <p className="text-[11px] font-bold uppercase tracking-widest mb-3" style={{ color: '#b45309' }}>
+              <div className="mt-3 p-3 rounded-xl border" style={{ background: U.editBg, borderColor: U.editBorder }}>
+                <p className="title text-ui mb-3" style={{ color: U.headerText }}>
                   {activeTocoSeg.time === 0 ? 'Editando: inicio' : `Editando: desde min ${activeTocoSeg.time.toFixed(1)}`}
                 </p>
                 <Slider
                   label="Tono uterino (basal)" value={activeTocoSeg.tone}
-                  min={0} max={30} step={1} unit="mmHg" color={TOCO_COLOR}
+                  min={0} max={30} step={1} unit="mmHg" color={U.toco}
                   note={activeTocoSeg.tone < 8 ? 'Hipotónico' : activeTocoSeg.tone > 15 ? 'Hipertónico' : 'Normal'}
                   onChange={v => updateTocoSeg('tone', v)}
                 />
                 <Slider
                   label="Ruido de línea" value={activeTocoSeg.noise}
-                  min={0} max={100} step={5} unit="%" color={TOCO_COLOR}
+                  min={0} max={100} step={5} unit="%" color={U.toco}
                   note={activeTocoSeg.noise === 0 ? 'Lisa' : activeTocoSeg.noise <= 40 ? 'Sutil' : activeTocoSeg.noise <= 70 ? 'Visible' : 'Marcado'}
                   onChange={v => updateTocoSeg('noise', v)}
                 />
                 <Slider
                   label="Artefacto (pérdida de señal)" value={activeTocoSeg.artifact}
-                  min={0} max={100} step={5} unit="%" color={TOCO_COLOR}
+                  min={0} max={100} step={5} unit="%" color={U.toco}
                   note={activeTocoSeg.artifact === 0 ? 'Limpio' : activeTocoSeg.artifact <= 40 ? 'Leve' : activeTocoSeg.artifact <= 70 ? 'Moderado' : activeTocoSeg.artifact < 100 ? 'Marcado' : 'Casi ilegible'}
                   onChange={v => updateTocoSeg('artifact', v)}
                 />
               </div>
             )}
 
-            <SectionTitle color="#f59e0b">Contracciones ({contractions.length})</SectionTitle>
+            <SectionTitle>Contracciones ({contractions.length})</SectionTitle>
             {contractions.map((c, i) => (
               <ContractionCard
                 key={i} c={c} index={i} traceDuration={duration}
@@ -4274,16 +4251,16 @@ function Editor() {
                   return [...c, { time: Math.min(nextTime, duration - 0.5), duration: CONTR_DEFAULT_DURATION, amplitude: CONTR_DEFAULT_AMPLITUDE, shape: CONTR_DEFAULT_SHAPE }]
                 })
               }}
-              className="w-full py-2 rounded-lg border border-dashed text-xs hover:border-amber-500 hover:text-amber-500 transition-colors mt-1"
-              style={{ borderColor: U.dashed, color: U.textMuted }}
-            >+ Agregar contracción</button>
+              className="w-full py-2 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-70 mt-1"
+              style={{ borderColor: U.borderStrong, background: U.cardBg, color: U.exportSecondaryText }}
+            ><Plus size={16} /> Agregar contracción</button>
           </div>
         )}
 
         {/* Export */}
-        <div className="px-3.5 py-3 border-t space-y-2" style={{ borderColor: U.border }}>
+        <div className="px-3.5 py-3 border-t space-y-2" style={{ borderColor: U.borderStrong }}>
           {caseName && (
-            <p className="text-[11px] truncate" style={{ color: U.textFaint }} title={caseName}>
+            <p className="text-note truncate" style={{ color: U.textFaint }} title={caseName}>
               Caso: <b style={{ color: U.text }}>{caseName}</b>
             </p>
           )}
@@ -4296,19 +4273,19 @@ function Editor() {
             }}
           />
           <button onClick={() => importInputRef.current?.click()}
-            className="w-full py-2.5 rounded-lg border text-xs font-semibold transition-colors"
+            className="w-full py-2.5 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-2 transition-opacity hover:opacity-80"
             style={{ borderColor: U.borderStrong, color: U.exportSecondaryText }}>
-            ↑  Importar JSON
+            <FolderOpen size={16} /> Importar JSON
           </button>
           <button onClick={exportJSON}
-            className="w-full py-2.5 rounded-lg text-white text-xs font-semibold transition-colors"
-            style={{ background: U.exportPrimaryBg }}>
-            ↓  Exportar JSON
+            className="w-full py-2.5 rounded-lg text-ui font-semibold inline-flex items-center justify-center gap-2 transition-opacity hover:opacity-80"
+            style={{ background: U.exportPrimaryBg, color: U.onPrimary }}>
+            <Download size={16} /> Exportar JSON
           </button>
           <button onClick={exportPNG}
-            className="w-full py-2.5 rounded-lg border text-xs font-semibold transition-colors"
+            className="w-full py-2.5 rounded-lg border text-ui font-semibold inline-flex items-center justify-center gap-2 transition-opacity hover:opacity-80"
             style={{ borderColor: U.borderStrong, color: U.exportSecondaryText }}>
-            ↓  Exportar PNG
+            <Download size={16} /> Exportar PNG
           </button>
         </div>
       </div>
@@ -4317,41 +4294,30 @@ function Editor() {
       <div className="flex-1 flex flex-col overflow-hidden">
 
         {/* Top bar */}
-        <div className="px-5 py-2.5 border-b flex items-center gap-4 shrink-0 whitespace-nowrap" style={{ background: U.panelBg, borderColor: U.border }}>
-          <span className="text-[11px] font-bold uppercase tracking-widest" style={{ color: U.textFaint }}>Vista previa</span>
-          <span className="text-xs font-bold" style={{ color: U.fhrText }}>FCF {activeSeg?.baseline ?? 140} lpm</span>
-          <span className="text-xs font-semibold" style={{ color: varColor(activeSeg?.varAmp ?? 8) }}>
-            Var. {varLabel(activeSeg?.varAmp ?? 8)}
-          </span>
-          {segments.length > 1 && <span className="text-xs" style={{ color: U.accentActive }}>{segments.length} tramos FCF</span>}
-          {tocoSegments.length > 1 && <span className="text-xs text-amber-600">{tocoSegments.length} tramos TOCO</span>}
-          {accels.length > 0 && <span className="text-xs text-emerald-500">{accels.length} acel.</span>}
-          {decels.length > 0 && <span className="text-xs text-purple-500">{decels.length} desacel.</span>}
-          {contractions.length > 0 && <span className="text-xs text-amber-500">{contractions.length} contrac.</span>}
-          <span className="ml-auto min-w-0 truncate text-[11px] px-2.5 py-1 rounded-full border" title="clic en un elemento → editar · doble clic → nuevo tramo" style={{ borderColor: U.borderStrong, color: U.textMuted }}>
-            clic en un elemento → editar · doble clic → nuevo tramo
-          </span>
+        <div className="pl-7 pr-5 py-3 flex items-center gap-4 shrink-0 whitespace-nowrap" style={{ color: ON_STAGE.text }}>
+          <p className="title truncate min-w-0" style={{ fontSize: 19 }}>{caseName || 'Caso sin nombre'}</p>
+          <p className="text-lead mr-auto" style={{ color: ON_STAGE.muted }}>{duration} minutos a 1 cm/min</p>
           <button
             onClick={() => setLive({ name: caseName, config: {
               segments, accels, duration, decels, contractions, tocoSegments, engine, seed, cycling, paper, activeSegTime: 0, activeTocoSegTime: 0,
             } })}
-            className="shrink-0 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-white text-xs font-semibold whitespace-nowrap transition-colors"
-            style={{ background: U.exportPrimaryBg }}
-          ><Play size={13} /> Simulación en vivo</button>
+            className="shrink-0 inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-lead font-semibold transition-opacity hover:opacity-90"
+            style={{ background: '#ffffff', color: INK }}
+          ><Play size={16} /> Simulación en vivo</button>
         </div>
 
         {/* Canvas */}
-        <div ref={canvasScrollRef} className="flex-1 overflow-auto p-4" style={{ background: U.canvasArea }}>
+        <div ref={canvasScrollRef} className="flex-1 overflow-auto">
           <div
             className="relative inline-flex items-start"
-            style={{ minWidth: '100%', cursor: hover?.onElement ? 'pointer' : 'crosshair' }}
+            style={{ background: paper ? '#fffdfa' : '#050816', boxShadow: SHADOW, cursor: hover?.onElement ? 'pointer' : 'crosshair' }}
             onClick={handleCanvasClick}
             onDoubleClick={handleCanvasDoubleClick}
             onMouseMove={handleCanvasHover}
             onMouseLeave={() => setHover(null)}
           >
             {hover && (
-              <div className="absolute z-20 text-[11px] px-2 py-1 rounded-md shadow-md whitespace-nowrap pointer-events-none"
+              <div className="absolute z-20 text-note px-2 py-1 rounded-md shadow-md whitespace-nowrap pointer-events-none"
                 style={{ left: hover.x + 14, top: hover.y + 14,
                   background: hover.onElement ? U.headerText : U.panelBg, color: hover.onElement ? U.panelBg : U.textMuted,
                   border: `1px solid ${U.borderStrong}`, opacity: hover.onElement ? 0.95 : 0.85 }}>
@@ -4361,19 +4327,15 @@ function Editor() {
             <YAxis paper={paper} />
             <canvas
               ref={canvasRef}
-              style={{
-                display: 'block', borderRadius: 10,
-                border: paper ? '1px solid rgba(205,82,74,0.25)' : '1px solid rgba(110,231,255,0.07)',
-                boxShadow: '0 8px 40px rgba(0,0,0,0.6)'
-              }}
+              style={{ display: 'block' }}
             />
           </div>
         </div>
 
         {/* Bottom bar */}
-        <div className="px-5 py-1.5 border-t flex items-center" style={{ background: U.panelBg, borderColor: U.border }}>
-          <span className="text-[11px]" style={{ color: U.textFaint }}>■ FCF  ·  ■ TOCO  ·  Escala 1 cm/min  ·  ▲ = inicio de tramo</span>
-          <span className="ml-auto text-[11px]" style={{ color: U.textFaint }}>Herramienta educativa de simulación CTG · Desarrollado por Emmanuel Andrades, Universidad de Talca</span>
+        <div className="pl-7 pr-5 py-3 flex items-end justify-between gap-6 shrink-0 text-note" style={{ color: ON_STAGE.muted }}>
+          <p>Haz clic en un elemento del trazado para editarlo, o doble clic para iniciar un tramo nuevo.</p>
+          <p className="text-right shrink-0">Emmanuel Andrades<br />Universidad de Talca</p>
         </div>
       </div>
     </div>
