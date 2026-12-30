@@ -1515,7 +1515,18 @@ function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
 const LIVE_HZ = 4
 const PAPER_SPEEDS = [1, 3] // cm/min
 interface LiveSample { fhr: number | null; toco: number; tocoLost: boolean }
-interface LiveSim { samples: LiveSample[]; clock: number; at: (x: number) => LiveSample } // clock = segundos transcurridos
+interface LiveDecel extends Decel { acme?: number; offset?: number } // contracción a la que sigue una tardía o precoz (ver setFrequency)
+interface LiveSim {
+  samples: LiveSample[]
+  clock: number                    // segundos transcurridos
+  at: (x: number) => LiveSample    // próximos valores
+  plan: CTGConfig                  // lo que falta por salir: el caso más lo que cambie el instructor
+  rhythm: Rhythm
+  extendAt: number                 // segundo en que hay que planificar más contracciones
+  parked: LiveDecel[]              // tardías y precoces que se quedaron sin contracción al bajar la frecuencia
+  launched: number
+}
+interface Rhythm { every: number; amplitude: number; duration: number; shape: ContractionShape | undefined } // every = min entre acmés (0 = sin contracciones)
 
 function liveSampler(config: CTGConfig): (x: number) => LiveSample {
   const fhrAt = fhrSampler(config), tocoAt = tocoSampler(config)
@@ -1537,16 +1548,174 @@ function liveSampler(config: CTGConfig): (x: number) => LiveSample {
     }
   }
 }
-const startLive = (config: CTGConfig): LiveSim => {
-  const at = liveSampler(config)
-  return { samples: [at(0)], clock: 0, at }
+// Ritmo con que terminan las contracciones del caso (las últimas cuatro).
+function caseRhythm(contractions: Contraction[]): Rhythm {
+  const last = [...contractions].sort((a, b) => a.time - b.time).slice(-4), n = last.length
+  const mean = (f: (c: Contraction) => number) => last.reduce((sum, c) => sum + f(c), 0) / n
+  if (!n) return { every: 0, amplitude: CONTR_DEFAULT_AMPLITUDE, duration: CONTR_DEFAULT_DURATION, shape: CONTR_DEFAULT_SHAPE }
+  return {
+    every: n > 1 ? Math.max(1, (last[n - 1].time - last[0].time) / (n - 1)) : 0,
+    amplitude: Math.round(mean(c => c.amplitude)), duration: mean(c => c.duration), shape: last[n - 1].shape,
+  }
+}
+function startLive(config: CTGConfig): LiveSim {
+  // Lo que quedó fuera de la duración no se ve en el editor: tampoco aparece aquí.
+  const end = config.duration
+  const plan = {
+    ...config,
+    segments: config.segments.filter((s, i) => i === 0 || s.time - TRANSITION_MIN < end),
+    tocoSegments: config.tocoSegments.filter((s, i) => i === 0 || s.time - TRANSITION_MIN < end),
+    accels: config.accels.filter(a => elementSpan('accel', a)[0] < end),
+    decels: config.decels.filter(d => elementSpan('decel', d)[0] < end),
+    contractions: config.contractions.filter(c => c.time - 2.2 * c.duration < end),
+  }
+  const at = liveSampler(plan)
+  return { samples: [at(0)], clock: 0, at, plan, rhythm: caseRhythm(plan.contractions), extendAt: end * 60, parked: [], launched: 0 }
 }
 // Avanza el reloj y agrega al final lo que falte. Devuelve si salió algo nuevo.
 function advanceLive(sim: LiveSim, seconds: number) {
   const before = sim.samples.length
   sim.clock += seconds
-  while (sim.samples.length <= sim.clock * LIVE_HZ) sim.samples.push(sim.at(sim.samples.length / LIVE_HZ))
+  while (sim.samples.length <= sim.clock * LIVE_HZ) {
+    const x = sim.samples.length / LIVE_HZ
+    if (x >= sim.extendAt) changeLive(sim, { contractions: extendContractions(sim, sim.plan.contractions) })
+    sim.samples.push(sim.at(x))
+  }
   return sim.samples.length > before
+}
+const liveNow = (sim: LiveSim) => sim.samples.length / LIVE_HZ / 60 // minuto del próximo valor
+
+// Cambia lo que falta por salir. La diferencia con el último valor emitido se reparte en los segundos
+// siguientes, así la línea nunca salta, aunque el cambio altere un evento en curso.
+const BLEND_SEC = 8
+function changeLive(sim: LiveSim, patch: Partial<CTGConfig>) {
+  const last = sim.samples.length - 1, x0 = last / LIVE_HZ, out = sim.samples[last]
+  const pending = (kind: 'decel' | 'accel') => (e: Decel | Accel) => elementSpan(kind, e)[1] * 60 > x0 - 60
+  const next = { ...sim.plan, ...patch, duration: Infinity } // ya no termina en la duración del caso
+  sim.plan = { ...next, decels: next.decels.filter(pending('decel')), accels: next.accels.filter(pending('accel')) }
+  const fresh = liveSampler(sim.plan), start = fresh(x0)
+  const dFhr = out.fhr === null || start.fhr === null ? 0 : out.fhr - start.fhr, dToco = out.toco - start.toco
+  sim.at = x => {
+    const v = fresh(x), k = 1 - smoothstep(x0, x0 + BLEND_SEC, x)
+    return k === 0 ? v : { ...v, fhr: v.fhr === null ? null : v.fhr + dFhr * k, toco: clamp(v.toco + dToco * k, 0, 100) }
+  }
+}
+
+// Basal y variabilidad: parte de lo que hay en este instante y llega al valor nuevo como en un cambio de tramo.
+// Los tramos del caso que aún no llegan siguen en pie.
+const goalOf = <T extends { time: number }>(segments: T[], now: number) => // tramo actual, o al que ya se está pasando
+  segments.reduce((goal, s) => s.time <= now + TRANSITION_MIN ? s : goal, segments[0])
+const restingAt = ({ cycling }: CTGConfig, t: number) => !!cycling && restLevel(cycling, t) > 0.01
+function steerLive(sim: LiveSim, patch: { baseline?: number; varAmp?: number }) {
+  const now = liveNow(sim), { segments, cycling } = sim.plan, goal = goalOf(segments, now)
+  const pin = { ...goal, ...getSegmentValues(segments, now), time: now }
+  const patchPlan: Partial<CTGConfig> = {}
+  if (patch.varAmp !== undefined && cycling) { // el instructor toma el control de la variabilidad
+    if (pin.varAmp > cycling.restVar) pin.varAmp = lerp(pin.varAmp, cycling.restVar, restLevel(cycling, now))
+    patchPlan.cycling = null
+  }
+  changeLive(sim, { ...patchPlan, segments: [
+    ...segments.filter(s => s.time < now), pin, { ...goal, ...patch, time: now + TRANSITION_MIN },
+    ...segments.filter(s => s.time > now + TRANSITION_MIN).map(s => ({ ...s, time: Math.max(s.time, now + 2 * TRANSITION_MIN) })),
+  ] })
+}
+
+const CONTR_LEAD = 0.9 // min desde que se pide una contracción hasta su acmé
+const nearest = (list: Contraction[], t: number) => // acmé más cercano al minuto t (Infinity si no hay)
+  list.reduce((best, c) => Math.abs(c.time - t) < Math.abs(best - t) ? c.time : best, Infinity)
+const hasStarted = (c: Contraction, now: number) => elementSpan('contr', c)[0] <= now
+// Agrega contracciones al ritmo vigente, para los próximos 20 min (o hasta `until`).
+function extendContractions(sim: LiveSim, list: Contraction[], until = 0) {
+  const { every, amplitude, duration, shape } = sim.rhythm, now = liveNow(sim)
+  sim.extendAt = every ? (now + 10) * 60 : Infinity
+  if (!every) return list
+  const drift = clamp((every - 80 / 60) / 2, 0, Math.min(0.2 * every, 0.9)) // como en el modo Asistido
+  const out = [...list], seed = sim.plan.seed ?? 1
+  for (let t = Math.max(now + CONTR_LEAD, ...list.map(c => c.time + every)); t <= Math.max(now + 20, until); t += every) {
+    const i = Math.round(t * 60)
+    out.push({ time: Math.max(now + CONTR_LEAD, t + drift * vary(seed, 1, i)), amplitude: Math.round(amplitude + 4 * vary(seed, 3, i)), duration: duration * (1 + 0.1 * vary(seed, 2, i)), shape })
+  }
+  return out
+}
+function setIntensity(sim: LiveSim, amplitude: number) {
+  const now = liveNow(sim)
+  sim.rhythm = { ...sim.rhythm, amplitude }
+  changeLive(sim, { contractions: sim.plan.contractions.map((c, i) =>
+    hasStarted(c, now) ? c : { ...c, amplitude: Math.round(amplitude + 4 * vary(sim.plan.seed ?? 1, 3, i)) }) })
+}
+// Cambia las contracciones que aún no empiezan. Las tardías y precoces pendientes se van con la contracción
+// nueva más cercana; si no alcanzan para todas, las que sobran esperan por si vuelve a subir la frecuencia.
+function setFrequency(sim: LiveSim, per10: number) {
+  const now = liveNow(sim), { contractions, decels } = sim.plan
+  sim.rhythm = { ...sim.rhythm, every: per10 ? 10 / per10 : 0 }
+  const link = (d: LiveDecel): LiveDecel | null => {
+    if ((d.type !== 'late' && d.type !== 'early') || elementSpan('decel', d)[0] <= now) return null
+    if (d.acme !== undefined) return d
+    const expected = d.time + d.duration / 120 - (d.type === 'late' ? LATE_LAG_MIN : 0)
+    const acme = nearest(contractions, expected)
+    return Math.abs(acme - expected) <= 1 ? { ...d, acme, offset: d.time - acme } : null // lejos de toda contracción: no se mueve
+  }
+  const links = decels.map(link)
+  const pool = [...links.filter(d => d !== null), ...sim.parked].filter(d => d.acme! + d.offset! > now).sort((a, b) => a.acme! - b.acme!)
+  const next = extendContractions(sim, contractions.filter(c => hasStarted(c, now)), Math.max(0, ...pool.map(d => d.acme!)) + 1)
+  const placed: LiveDecel[] = []
+  sim.parked = []
+  pool.forEach(d => {
+    const acme = nearest(next.filter(c => c.time + d.offset! > now), d.acme!)
+    if (acme === Infinity || placed.some(q => Math.abs(q.time - q.offset! - acme) < 1e-6)) sim.parked.push(d)
+    else placed.push({ ...d, time: acme + d.offset! })
+  })
+  changeLive(sim, { contractions: next, decels: [...decels.filter((_, i) => !links[i]), ...placed] })
+}
+
+// Lanza un evento con los valores por defecto de la app. Las tardías y precoces se acoplan a la próxima
+// contracción que no tenga ya la suya; si no viene ninguna en 2 min, se agrega una.
+type LiveEvent = 'accel' | 'early' | 'late' | 'variable' | 'prolonged'
+function launchLive(sim: LiveSim, type: LiveEvent) {
+  const now = liveNow(sim), time = now + 1 / 60, { plan, rhythm } = sim, engine = plan.engine ?? 1
+  const form = engine >= ENGINE ? { shape: 'natural' as const, variant: 100 + sim.launched++ } : {}
+  if (type === 'accel') return changeLive(sim, { accels: [...plan.accels, { time, amplitude: ACCEL_DEFAULT_AMPLITUDE, duration: ACCEL_DEFAULT_DURATION, ...form }] })
+  const blank = blankDecel(type, time)
+  const decel: Decel = { ...blank, ...computeDecelTypeDefaults(type, blank, 0, [], [], plan.segments), ...form }
+  if (type === 'variable') Object.assign(decel, { onset: 8, recovery: defaultRecovery('variable', engine) })
+  if (type === 'variable' || type === 'prolonged') return changeLive(sim, { decels: [...plan.decels, decel] })
+
+  const startFor = (acme: number) => acme + (type === 'late' ? LATE_LAG_MIN : 0) - decel.duration / 120
+  const taken = (c: Contraction) => plan.decels.some(d => {
+    const [a, b] = elementSpan('decel', d)
+    return startFor(c.time) < b && startFor(c.time) + decel.duration / 60 > a
+  })
+  const coming = plan.contractions.filter(c => startFor(c.time) >= time).sort((a, b) => a.time - b.time)
+  const soon = coming.some(c => c.time <= now + 2), next = coming.find(c => !taken(c))
+  if (soon && next) return changeLive(sim, { decels: [...plan.decels, { ...decel, time: startFor(next.time) }] })
+  const acme = soon ? coming[coming.length - 1].time + 2 : now + CONTR_LEAD
+  changeLive(sim, {
+    contractions: [...plan.contractions, { time: acme, amplitude: rhythm.amplitude, duration: rhythm.duration, shape: rhythm.shape }],
+    decels: [...plan.decels, { ...decel, time: startFor(acme) }],
+  })
+}
+
+// Lo que está ocurriendo y lo que viene, para el instructor.
+interface PlanItem { start: number; end: number; label: string; detail: string; color: string; without: Partial<CTGConfig> }
+function livePlan(sim: LiveSim): { current: PlanItem[]; coming: PlanItem[] } {
+  const now = liveNow(sim), p = sim.plan
+  const drop = <T,>(list: T[], el: T) => list.filter(x => x !== el)
+  const item = (span: [number, number], label: string, detail: string, color: string, without: Partial<CTGConfig>): PlanItem =>
+    ({ start: span[0], end: span[1], label, detail, color, without })
+  const all = [
+    ...p.decels.map(d => item(elementSpan('decel', d), `Desaceleración ${DECEL_SHORT_NAME[d.type].toLowerCase()}`, `${Math.round(d.depth)} lpm · ${Math.round(d.duration)} s`, '#9333ea', { decels: drop(p.decels, d) })),
+    ...p.accels.map(a => item(elementSpan('accel', a), 'Aceleración', `${Math.round(a.amplitude)} lpm · ${Math.round(a.duration)} s`, ACCEL_COLOR, { accels: drop(p.accels, a) })),
+    ...p.contractions.map(c => item(elementSpan('contr', c), 'Contracción', `${Math.round(c.amplitude)} mmHg`, TOCO_COLOR, { contractions: drop(p.contractions, c) })),
+    ...p.segments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio de tramo', `basal ${Math.round(s.baseline)} · var. ${round2(s.varAmp)} lpm`, '#0891b2', { segments: drop(p.segments, s) })),
+    ...p.tocoSegments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio del TOCO', `tono ${Math.round(s.tone)} mmHg`, TOCO_COLOR, { tocoSegments: drop(p.tocoSegments, s) })),
+  ]
+  if (p.cycling) {
+    const resting = restingAt(p, now)
+    const rest = restPeriods(p.cycling, now + 60).find(([a, b]) => resting ? a <= now && b + CYCLING_CHANGE > now : a > now)
+    if (rest) all.push(item(rest, 'Reposo fetal', `var. ${p.cycling.restVar} lpm · ${p.cycling.rest} min`, '#64748b', { cycling: null }))
+  }
+  all.sort((a, b) => a.start - b.start)
+  return { current: all.filter(i => i.start <= now && i.end > now), coming: all.filter(i => i.start > now) }
 }
 
 // Dibuja lo emitido en un lienzo de width × height px, con el punto actual siempre a la vista.
@@ -2648,6 +2817,98 @@ const clockText = (seconds: number) => {
   return s < 3600 ? `${two(Math.floor(s / 60))}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`
 }
 
+const LIVE_EVENTS: { type: LiveEvent; label: string; picture: Picture }[] = [
+  { type: 'accel', label: 'Aceleración', picture: accelPicture('natural') },
+  { type: 'variable', label: 'Barorreceptora', picture: typePicture('variable') },
+  { type: 'early', label: 'Precoz', picture: typePicture('early') },
+  { type: 'late', label: 'Tardía', picture: typePicture('late') },
+  { type: 'prolonged', label: 'Prolongada', picture: typePicture('prolonged') },
+]
+
+// Controles del instructor. onChange avisa que cambió el plan.
+function InstructorPanel({ sim, onChange }: { sim: LiveSim; onChange: () => void }) {
+  const U = useUI()
+  const now = liveNow(sim), { plan, rhythm } = sim
+  const goal = goalOf(plan.segments, now), resting = restingAt(plan, now)
+  const varAmp = resting ? Math.min(goal.varAmp, plan.cycling!.restVar) : goal.varAmp
+  const per10 = rhythm.every ? Math.round(10 / rhythm.every) : 0
+  const run = (action: () => void) => { action(); onChange() }
+  return (
+    <aside className="shrink-0 border-l overflow-y-auto px-3.5 pb-3" aria-label="Panel del instructor"
+      style={{ width: 288, background: U.panelBg, borderColor: U.border }}>
+      <SectionTitle>Lanzar ahora</SectionTitle>
+      <div className="grid grid-cols-2 gap-1.5">
+        {LIVE_EVENTS.map(e => (
+          <button key={e.type} onClick={() => run(() => launchLive(sim, e.type))}
+            className="rounded-lg border px-2 pt-1.5 pb-1 text-[11px] font-semibold text-left transition-colors"
+            style={{ borderColor: U.borderStrong, background: U.cardBg, color: U.text }}>
+            <Thumb picture={e.picture} />
+            {e.label}
+          </button>
+        ))}
+      </div>
+      <p className="text-[11px] mt-1.5" style={{ color: U.textFaint }}>Precoz y tardía se acoplan a la próxima contracción.</p>
+
+      <SectionTitle color={U.accent}>Frecuencia cardíaca fetal</SectionTitle>
+      <Slider label="FCF Basal" value={Math.round(goal.baseline)} min={60} max={210} jump={5} unit="lpm" color={U.fhrText}
+        onChange={v => run(() => steerLive(sim, { baseline: v }))} />
+      <Slider label="Variabilidad" value={varAmp} min={0} max={90} step={0.5} jump={1} unit="lpm" color={varColor(varAmp)}
+        note={varLabel(varAmp)} onChange={v => run(() => steerLive(sim, { varAmp: v }))} />
+      {plan.cycling && (
+        <p className="text-[11px] mb-1" style={{ color: U.textFaint }}>
+          {resting ? 'Feto en reposo. ' : ''}Si cambias la variabilidad, se apaga el reposo y actividad del caso.
+        </p>
+      )}
+
+      <SectionTitle color={TOCO_COLOR}>Contracciones</SectionTitle>
+      <Slider label="Frecuencia en 10 min" value={per10} min={0} max={8} color={TOCO_COLOR}
+        note={per10 === 0 ? 'Sin contracciones' : per10 > 5 ? 'Taquisistolia' : undefined} onChange={v => run(() => setFrequency(sim, v))} />
+      <Slider label="Intensidad" value={rhythm.amplitude} min={20} max={100} jump={5} unit="mmHg" color={TOCO_COLOR}
+        onChange={v => run(() => setIntensity(sim, v))} />
+      <p className="text-[11px]" style={{ color: U.textFaint }}>Cambian las que aún no empiezan. Las tardías y precoces pendientes las siguen.</p>
+    </aside>
+  )
+}
+
+// Lista de lo que viene, en orden de llegada, bajo el trazado. `caseEnd` = minuto en que termina el caso diseñado.
+function ComingList({ sim, caseEnd, onChange }: { sim: LiveSim; caseEnd: number; onChange: () => void }) {
+  const U = useUI()
+  const { current, coming } = livePlan(sim), now = liveNow(sim)
+  const end: PlanItem = { start: caseEnd, end: caseEnd, label: 'Fin del caso', detail: 'sigue con los últimos valores', color: U.textMuted, without: {} }
+  const items = now < caseEnd ? [...coming, end].sort((a, b) => a.start - b.start) : coming
+  const listRef = useRef<HTMLOListElement>(null)
+  const first = items[0] && `${items[0].label} ${items[0].start}`
+  useEffect(() => { if (listRef.current) listRef.current.scrollLeft = 0 }, [first]) // lo más próximo, siempre a la vista
+  return (
+    <section className="flex items-stretch gap-3 px-3 pb-3 shrink-0" aria-label="Lo que viene">
+      <div className="shrink-0 flex flex-col justify-center" style={{ width: 150 }}>
+        <p className="text-xs font-bold" style={{ color: U.headerText }}>Lo que viene</p>
+        <p className="text-[11px] leading-tight" style={{ color: U.textMuted }}>
+          {current.length ? `Ahora: ${current.map(i => i.label.toLowerCase()).join(', ')}` : 'Ahora: sin eventos'}
+        </p>
+      </div>
+      <ol ref={listRef} className="flex-1 min-w-0 flex gap-2 overflow-x-auto pb-1">
+        {items.length === 0 && <li className="self-center text-[11px]" style={{ color: U.textMuted }}>Nada pendiente: el trazado sigue con los valores del panel.</li>}
+        {items.map((i, k) => (
+          <li key={`${i.label}-${i.start.toFixed(3)}-${k}`} className="shrink-0 flex items-start gap-1 rounded-lg border pl-2.5 pr-1 py-1.5"
+            style={{ background: U.cardBg, borderColor: U.border, paddingRight: i === end ? 10 : undefined }}>
+            <div className="whitespace-nowrap leading-tight">
+              <p className="text-[11px] tabular-nums" style={{ color: U.textMuted }}>min {clockText(i.start * 60)}</p>
+              <p className="text-xs font-semibold" style={{ color: i.color }}>{i.label}</p>
+              <p className="text-[11px]" style={{ color: U.textMuted }}>{i.detail}</p>
+            </div>
+            {i !== end && (
+              <button onClick={() => { changeLive(sim, i.without); onChange() }} title="Quitar antes de que aparezca"
+                aria-label={`Quitar ${i.label.toLowerCase()} del minuto ${clockText(i.start * 60)}`}
+                className="text-base leading-none px-1.5 py-1 hover:text-red-500 transition-colors" style={{ color: U.textFaint }}>×</button>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
 interface Scenario { name: string; config: CTGConfig }
 
 function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void }) {
@@ -2660,6 +2921,7 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
   const [cmPerMin, setCmPerMin] = useState(1)   // velocidad del papel
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [, refresh] = useState(0)               // vuelve a escribir los números cuando cambia el segundo
+  const [, replan] = useState(0)                // y el panel cuando el instructor cambia algo
   const areaRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -2744,10 +3006,16 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 p-3">
-        <div ref={areaRef} className="w-full h-full flex items-center overflow-hidden">
-          <canvas ref={canvasRef} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 8 }} />
+      <div className="flex-1 min-h-0 flex">
+        <div className="flex-1 min-w-0 flex flex-col">
+          <div className="flex-1 min-h-0 p-3">
+            <div ref={areaRef} className="w-full h-full flex items-center overflow-hidden">
+              <canvas ref={canvasRef} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 8 }} />
+            </div>
+          </div>
+          <ComingList sim={sim} caseEnd={duration} onChange={() => replan(n => n + 1)} />
         </div>
+        <InstructorPanel sim={sim} onChange={() => replan(n => n + 1)} />
       </div>
 
       <div className="px-4 py-2.5 border-t flex items-center gap-x-5 gap-y-2 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
@@ -2758,7 +3026,7 @@ function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void
             {running ? <><Pause size={14} /> Pausar</> : <><Play size={14} /> {sim.clock > 0 ? 'Continuar' : 'Iniciar'}</>}
           </button>
           <button className={secondary} style={secondaryStyle}
-            onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido en esta simulación. ¿Reiniciar desde el minuto 0?')) restart(scenario) }}>
+            onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido, incluidos tus cambios. ¿Reiniciar el caso desde el minuto 0?')) restart(scenario) }}>
             <RotateCcw size={14} /> Reiniciar
           </button>
         </div>
