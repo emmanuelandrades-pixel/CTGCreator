@@ -11,7 +11,6 @@ const INK = '#12284a'
 // Fondo azul sobre el que descansa el papel, igual en los dos temas.
 const STAGE = 'radial-gradient(130% 120% at 70% 18%, #235078 0, #17365f 36%, #102646 74%, #0c1d38 100%)'
 const ON_STAGE = { text: '#ffffff', muted: '#c3d5e4' }
-const SCRIM = 'rgba(9,20,42,0.62)' // detrás de las ventanas
 const SHADOW = '0 16px 34px -10px rgba(3,10,24,0.6)'
 const OPEN_SHADOW = '0 6px 14px -9px rgba(9,24,50,0.45)' // bajo la fila abierta del panel
 
@@ -1700,23 +1699,23 @@ function launchLive(sim: LiveSim, type: LiveEvent) {
 }
 
 // Lo que está ocurriendo y lo que viene, para el instructor.
-interface PlanItem { start: number; end: number; label: string; detail: string; signal: 'fhr' | 'toco' | null; without: Partial<CTGConfig> }
+interface PlanItem { start: number; end: number; label: string; detail: string; without: Partial<CTGConfig>; shape?: { kind: ElementKind; el: Decel | Accel | Contraction } }
 function livePlan(sim: LiveSim): { current: PlanItem[]; coming: PlanItem[] } {
   const now = liveNow(sim), p = sim.plan
   const drop = <T,>(list: T[], el: T) => list.filter(x => x !== el)
-  const item = (span: [number, number], label: string, detail: string, signal: PlanItem['signal'], without: Partial<CTGConfig>): PlanItem =>
-    ({ start: span[0], end: span[1], label, detail, signal, without })
+  const item = (span: [number, number], label: string, detail: string, without: Partial<CTGConfig>, shape?: PlanItem['shape']): PlanItem =>
+    ({ start: span[0], end: span[1], label, detail, without, shape })
   const all = [
-    ...p.decels.map(d => item(elementSpan('decel', d), `Desaceleración ${DECEL_SHORT_NAME[d.type].toLowerCase()}`, `${Math.round(d.depth)} lpm · ${Math.round(d.duration)} s`, 'fhr', { decels: drop(p.decels, d) })),
-    ...p.accels.map(a => item(elementSpan('accel', a), 'Aceleración', `${Math.round(a.amplitude)} lpm · ${Math.round(a.duration)} s`, 'fhr', { accels: drop(p.accels, a) })),
-    ...p.contractions.map(c => item(elementSpan('contr', c), 'Contracción', `${Math.round(c.amplitude)} mmHg`, 'toco', { contractions: drop(p.contractions, c) })),
-    ...p.segments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio de tramo', `basal ${Math.round(s.baseline)} · var. ${round2(s.varAmp)} lpm`, 'fhr', { segments: drop(p.segments, s) })),
-    ...p.tocoSegments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio del TOCO', `tono ${Math.round(s.tone)} mmHg`, 'toco', { tocoSegments: drop(p.tocoSegments, s) })),
+    ...p.decels.map(d => item(elementSpan('decel', d), DECEL_SHORT_NAME[d.type], `${Math.round(d.depth)} lpm, ${Math.round(d.duration)} s`, { decels: drop(p.decels, d) }, { kind: 'decel', el: d })),
+    ...p.accels.map(a => item(elementSpan('accel', a), 'Aceleración', `${Math.round(a.amplitude)} lpm, ${Math.round(a.duration)} s`, { accels: drop(p.accels, a) }, { kind: 'accel', el: a })),
+    ...p.contractions.map(c => item(elementSpan('contr', c), 'Contracción', `${Math.round(c.amplitude)} mmHg`, { contractions: drop(p.contractions, c) }, { kind: 'contr', el: c })),
+    ...p.segments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio de tramo', `basal ${Math.round(s.baseline)}, variabilidad ${round2(s.varAmp)}`, { segments: drop(p.segments, s) })),
+    ...p.tocoSegments.map(s => item([s.time - TRANSITION_MIN, s.time - TRANSITION_MIN], 'Cambio del TOCO', `tono ${Math.round(s.tone)} mmHg`, { tocoSegments: drop(p.tocoSegments, s) })),
   ]
   if (p.cycling) {
     const resting = restingAt(p, now)
     const rest = restPeriods(p.cycling, now + 60).find(([a, b]) => resting ? a <= now && b + CYCLING_CHANGE > now : a > now)
-    if (rest) all.push(item(rest, 'Reposo fetal', `var. ${p.cycling.restVar} lpm · ${p.cycling.rest} min`, null, { cycling: null }))
+    if (rest) all.push(item(rest, 'Reposo fetal', `variabilidad ${p.cycling.restVar}, ${p.cycling.rest} min`, { cycling: null }))
   }
   all.sort((a, b) => a.start - b.start)
   return { current: all.filter(i => i.start <= now && i.end > now), coming: all.filter(i => i.start > now) }
@@ -1772,13 +1771,6 @@ function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: nu
   ctx.shadowColor = th.fhrGlow; ctx.shadowBlur = th.fhrGlowBlur
   line(th.fhr, th.fhrLineWidth, fhrY)
   ctx.shadowBlur = 0
-  // Punto actual de cada línea
-  ;([[fhrY, paper ? '#0891b2' : th.fhr], [tocoY, '#d97706']] as const).forEach(([y, color]) => {
-    const v = y(samples[last])
-    if (v === null) return
-    ctx.fillStyle = color
-    ctx.beginPath(); ctx.arc(head, v, 2.6, 0, 2 * Math.PI); ctx.fill()
-  })
   ctx.restore()
 
   // Escala fija a la izquierda
@@ -1788,6 +1780,14 @@ function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: nu
   ctx.fillStyle = th.tocoLabel; ctx.font = '8px system-ui'
   ;[100, 75, 50, 25].forEach(p => ctx.fillText(String(p), AXIS_W - 5, tocoToPx(p) + 3))
   ctx.font = 'bold 7px system-ui'; ctx.fillText('mmHg', AXIS_W - 5, TOCO_BOTTOM - 2)
+
+  // La aguja: el instante que se está escribiendo
+  const needle = Math.round((AXIS_W + head - x0) * scale) / scale
+  if (needle > W) return // se está mirando lo anterior
+  const thick = Math.max(1, Math.round(scale)) / scale
+  ctx.fillStyle = paper ? INK : ON_STAGE.muted
+  ctx.fillRect(needle - thick / 2, 0, thick, TOCO_BOTTOM)
+  ctx.beginPath(); ctx.moveTo(needle - 5, 0); ctx.lineTo(needle + 5, 0); ctx.lineTo(needle, 7); ctx.closePath(); ctx.fill()
 }
 
 // ── Comunicación con la pantalla de estudiantes ───────────
@@ -2759,12 +2759,12 @@ function outlineOf(kind: ElementKind, el: Decel | Accel | Contraction, engine: n
   const line = values.map((v, i) => `L${(left + i * sx).toFixed(1)} ${(base - v * sy).toFixed(1)}`).join('')
   return { base, path: `M${left.toFixed(1)} ${base}${line}L${(OUTLINE_W - left).toFixed(1)} ${base}Z` }
 }
-function Outline({ kind, el, engine, seed, name }: { kind: ElementKind; el: Decel | Accel | Contraction; engine: number; seed: number; name: string }) {
-  const U = useUI(), color = kind === 'contr' ? U.toco : U.fhr
+function Outline({ kind, el, engine, seed, name, onStage }: { kind: ElementKind; el: Decel | Accel | Contraction; engine: number; seed: number; name: string; onStage?: boolean }) {
+  const U = useUI(), C = onStage ? GUIDE : U, color = kind === 'contr' ? C.toco : C.fhr
   const { base, path } = useMemo(() => outlineOf(kind, el, engine, seed), [kind, el, engine, seed])
   return (
     <svg width={OUTLINE_W} height={OUTLINE_H} viewBox={`0 0 ${OUTLINE_W} ${OUTLINE_H}`} role="img" aria-label={`Forma: ${name}`} className="shrink-0 overflow-visible">
-      <path d={`M0 ${base}H${OUTLINE_W}`} stroke={U.borderStrong} />
+      <path d={`M0 ${base}H${OUTLINE_W}`} stroke={onStage ? GUIDE.line : U.borderStrong} />
       <path d={path} fill={color} fillOpacity={0.2} stroke={color} strokeWidth={1.4} strokeLinejoin="round" />
     </svg>
   )
@@ -3520,23 +3520,15 @@ function ResumeContent({ saved, onResume, onDiscard }: { saved: SavedLive; onRes
 }
 
 // ── Pantalla de simulación en vivo ────────────────────────
-function Segmented({ label, value, options, onChange }: {
-  label: string; value: number; options: { value: number; label: string }[]; onChange: (v: number) => void
+// Sobre el fondo azul: los botones usan las clases stage-… de index.css.
+function Segmented({ label, name = label, value, options, onChange }: {
+  label: string; name?: string; value: number; options: { value: number; label: string }[]; onChange: (v: number) => void
 }) {
-  const U = useUI()
   return (
-    <div className="flex items-center gap-2" role="group" aria-label={label}>
-      <span className="text-note" style={{ color: U.textMuted }}>{label}</span>
-      <div className="flex rounded-lg border overflow-hidden" style={{ borderColor: U.borderStrong }}>
-        {options.map((o, i) => (
-          <button key={o.value} onClick={() => onChange(o.value)} aria-pressed={o.value === value}
-            className="px-3 py-2 text-ui font-semibold whitespace-nowrap transition-colors"
-            style={{
-              background: o.value === value ? U.accent : U.cardBg, color: o.value === value ? U.onPrimary : U.textMuted,
-              borderLeft: i ? `1px solid ${U.borderStrong}` : undefined,
-            }}
-          >{o.label}</button>
-        ))}
+    <div className="flex items-center gap-2.5" role="group" aria-label={name}>
+      <span className="text-ui" style={{ color: ON_STAGE.muted }}>{label}</span>
+      <div className="stage-options">
+        {options.map(o => <button key={o.value} onClick={() => onChange(o.value)} aria-pressed={o.value === value}>{o.label}</button>)}
       </div>
     </div>
   )
@@ -3564,16 +3556,15 @@ function InstructorPanel({ sim, onChange }: { sim: LiveSim; onChange: () => void
   const per10 = rhythm.every ? Math.round(10 / rhythm.every) : 0
   const run = (action: () => void) => { action(); onChange() }
   return (
-    <aside className="shrink-0 border-l overflow-y-auto px-3.5 py-3" aria-label="Panel del instructor"
-      style={{ width: 288, background: U.panelBg, borderColor: U.border }}>
+    <aside className="shrink-0 relative z-10" aria-label="Panel del instructor"
+      style={{ width: 296, paddingLeft: 8, background: U.edge, boxShadow: `inset 8px 0 0 ${U.edge}, -6px 0 22px rgba(4,14,32,0.45)` }}>
+      <div className="thin-scroll h-full overflow-y-auto px-3.5 pt-2.5 pb-3" style={{ background: U.panelBg, '--bar': U.borderStrong } as React.CSSProperties}>
       <SectionTitle>Lanzar ahora</SectionTitle>
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className="launch-keys" style={{ '--line': U.borderStrong, '--key': U.cardBg, '--key-on': U.fieldOnCard } as React.CSSProperties}>
         {LIVE_EVENTS.map(e => (
-          <button key={e.type} onClick={() => run(() => launchLive(sim, e.type))}
-            className="rounded-lg border px-2 pt-1.5 pb-1 text-note font-semibold text-left transition-colors"
-            style={{ borderColor: U.borderStrong, background: U.cardBg, color: U.text }}>
-            <Thumb picture={e.picture} />
+          <button key={e.type} onClick={() => run(() => launchLive(sim, e.type))} style={{ color: U.text }}>
             {e.label}
+            <span><Thumb picture={e.picture} /></span>
           </button>
         ))}
       </div>
@@ -3596,40 +3587,40 @@ function InstructorPanel({ sim, onChange }: { sim: LiveSim; onChange: () => void
       <Slider label="Intensidad" value={rhythm.amplitude} min={20} max={100} jump={5} unit="mmHg" color={U.toco}
         onChange={v => run(() => setIntensity(sim, v))} />
       <p className="text-note" style={{ color: U.textFaint }}>Cambian las que aún no empiezan. Las quimiorreceptoras y precoces pendientes las siguen.</p>
+      </div>
     </aside>
   )
 }
 
 // Lista de lo que viene, en orden de llegada, bajo el trazado. `caseEnd` = minuto en que termina el caso diseñado.
 function ComingList({ sim, caseEnd, onChange }: { sim: LiveSim; caseEnd: number; onChange: () => void }) {
-  const U = useUI()
-  const { current, coming } = livePlan(sim), now = liveNow(sim)
-  const end: PlanItem = { start: caseEnd, end: caseEnd, label: 'Fin del caso', detail: 'sigue con los últimos valores', signal: null, without: {} }
+  const { current, coming } = livePlan(sim), now = liveNow(sim), engine = sim.plan.engine ?? 1, seed = sim.plan.seed ?? 0
+  const end: PlanItem = { start: caseEnd, end: caseEnd, label: 'Fin del caso', detail: 'sigue con los últimos valores', without: {} }
   const items = now < caseEnd ? [...coming, end].sort((a, b) => a.start - b.start) : coming
   const listRef = useRef<HTMLOListElement>(null)
   const first = items[0] && `${items[0].label} ${items[0].start}`
   useEffect(() => { if (listRef.current) listRef.current.scrollLeft = 0 }, [first]) // lo más próximo, siempre a la vista
   return (
-    <section className="flex items-stretch gap-3 px-3 pb-3 shrink-0" aria-label="Lo que viene">
-      <div className="shrink-0 flex flex-col justify-center" style={{ width: 150 }}>
-        <p className="title text-lead" style={{ color: ON_STAGE.text }}>Lo que viene</p>
-        <p className="text-note leading-tight" style={{ color: ON_STAGE.muted }}>
+    <section className="flex gap-5 pl-6 pt-5 shrink-0" style={{ height: 98 }} aria-label="Lo que viene">{/* alto fijo: el papel no cambia de tamaño con la lista */}
+      <div className="shrink-0" style={{ width: 128 }}>
+        <h2 className="title text-lead">Lo que viene</h2>
+        <p className="text-note leading-tight mt-0.5 line-clamp-3" style={{ color: ON_STAGE.muted }}>
           {current.length ? `Ahora: ${current.map(i => i.label.toLowerCase()).join(', ')}` : 'Ahora: sin eventos'}
         </p>
       </div>
-      <ol ref={listRef} className="flex-1 min-w-0 flex gap-2 overflow-x-auto pb-1">
-        {items.length === 0 && <li className="self-center text-note" style={{ color: ON_STAGE.muted }}>Nada pendiente: el trazado sigue con los valores del panel.</li>}
+      <ol ref={listRef} className="thin-scroll flex-1 min-w-0 flex overflow-x-auto pb-1.5" style={{ '--bar': GUIDE.line } as React.CSSProperties}>
+        {items.length === 0 && <li className="text-ui" style={{ color: ON_STAGE.muted }}>Nada pendiente: el trazado sigue con los valores del panel.</li>}
         {items.map((i, k) => (
-          <li key={`${i.label}-${i.start.toFixed(3)}-${k}`} className="shrink-0 flex items-start gap-1 rounded-lg border pl-2.5 pr-1 py-1.5"
-            style={{ background: U.cardBg, borderColor: U.border, paddingRight: i === end ? 10 : undefined }}>
-            <div className="whitespace-nowrap leading-tight">
-              <p className="text-note tabular-nums" style={{ color: U.textMuted }}>min {clockText(i.start * 60)}</p>
-              <p className="text-ui font-semibold" style={{ color: i.signal ? U[`${i.signal}Text`] : U.text }}>{i.label}</p>
-              <p className="text-note" style={{ color: U.textMuted }}>{i.detail}</p>
+          <li key={`${i.label}-${i.start.toFixed(3)}-${k}`} className="coming">
+            {i.shape && <Outline {...i.shape} engine={engine} seed={seed} name={i.label} onStage />}
+            <div className="whitespace-nowrap">
+              <p className="text-note tabular-nums" style={{ color: ON_STAGE.muted }}>min {clockText(i.start * 60)}</p>
+              <p className="text-ui font-semibold">{i.label}</p>
+              <p className="text-note" style={{ color: ON_STAGE.muted }}>{i.detail}</p>
             </div>
             {i !== end && (
-              <IconButton icon={X} label="Quitar antes de que aparezca" name={`Quitar ${i.label.toLowerCase()} del minuto ${clockText(i.start * 60)}`}
-                onClick={() => { changeLive(sim, i.without); onChange() }} />
+              <button className="stage-icon" title="Quitar antes de que aparezca" aria-label={`Quitar ${i.label.toLowerCase()} del minuto ${clockText(i.start * 60)}`}
+                onClick={() => { changeLive(sim, i.without); onChange() }}><X size={16} /></button>
             )}
           </li>
         ))}
@@ -3648,8 +3639,24 @@ function liveReadout(samples: LiveSample[]) {
   }
 }
 
+// Los tres números, iguales para el instructor y los estudiantes.
+const READOUTS = [
+  { key: 'fhr', name: 'FCF', unit: 'lpm', color: '#6fd3e4' },
+  { key: 'toco', name: 'TOCO', unit: 'mmHg', color: '#f3b04c' },
+  { key: 'time', name: 'Tiempo', unit: '', color: ON_STAGE.text },
+] as const
+function Readouts({ values }: { values: ReturnType<typeof liveReadout> | null }) {
+  return <>{READOUTS.map(r => (
+    <div key={r.key} className={`readout readout-${r.key}`}>
+      <p className="readout-name">{r.name}{r.unit && `, ${r.unit}`}</p>
+      <p className="figure tabular-nums" style={{ color: r.color }}>{values?.[r.key] ?? '---'}</p>
+    </div>
+  ))}</>
+}
+
 // Lienzo que ocupa todo el espacio disponible. Devuelve la función que lo vuelve a dibujar.
 // Con `slide`, el papel se puede arrastrar para mirar lo anterior.
+const PAPER_RATIO = CANVAS_H / (AXIS_W + 6 * PX_PER_MIN) // en un teléfono vertical, el papel se achica para que se vean al menos 6 cm
 function useLiveCanvas(samples: () => LiveSample[] | null, cmPerMin: number, paper: boolean, { maxHeight = Infinity, slide = false } = {}) {
   const areaRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -3658,9 +3665,8 @@ function useLiveCanvas(samples: () => LiveSample[] | null, cmPerMin: number, pap
   const grab = useRef<{ x: number; from: number } | null>(null)
   useEffect(() => {
     const area = areaRef.current!
-    const minCm = 6 // en un teléfono vertical, el papel se achica para que se vean al menos estos cm
     const watch = new ResizeObserver(() => setSize({
-      width: area.clientWidth, height: Math.min(area.clientHeight, maxHeight, area.clientWidth * CANVAS_H / (AXIS_W + minCm * PX_PER_MIN)),
+      width: area.clientWidth, height: Math.min(area.clientHeight, maxHeight, area.clientWidth * PAPER_RATIO),
     }))
     watch.observe(area)
     return () => watch.disconnect()
@@ -3687,8 +3693,8 @@ function useLiveCanvas(samples: () => LiveSample[] | null, cmPerMin: number, pap
     onPointerCancel: () => { grab.current = null },
   }
   const view = (
-    <div ref={areaRef} className={`w-full h-full flex overflow-hidden ${slide ? 'items-start' : 'items-center'}`}>
-      <canvas ref={canvasRef} {...handlers} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 2, touchAction: slide ? 'none' : undefined }} />
+    <div ref={areaRef} className="w-full h-full flex items-center">
+      <canvas ref={canvasRef} {...handlers} className="shrink-0 block" style={{ width: size.width, height: size.height, boxShadow: SHADOW, touchAction: slide ? 'none' : undefined }} />
     </div>
   )
   return { view, draw, past: back !== null, toPresent: () => { grab.current = null; setBack(null) } }
@@ -3697,7 +3703,6 @@ function useLiveCanvas(samples: () => LiveSample[] | null, cmPerMin: number, pap
 interface Scenario { name: string; config: CTGConfig }
 
 function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: SavedLive | null; onExit: () => void }) {
-  const U = useUI()
   const [scenario, setScenario] = useState(initial)
   const simRef = useRef<LiveSim>()
   const sim = simRef.current ??= resume?.sim ?? startLive(initial.config)
@@ -3813,96 +3818,76 @@ function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: Sa
 
   const shown = liveReadout(sim.samples)
   const caseOver = sim.clock >= duration * 60
-  const status = caseOver ? 'Caso terminado: sigue con los últimos valores'
-    : running ? 'En curso' : sim.clock > 0 ? 'En pausa' : 'Listo para iniciar'
-  const secondary = 'disabled:opacity-50 inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-ui font-semibold whitespace-nowrap transition-colors'
-  const secondaryStyle = { borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }
+  const status = caseOver ? 'Caso terminado: sigue con los últimos valores' : `${running ? 'En curso' : sim.clock > 0 ? 'En pausa' : 'Listo para iniciar'}, caso de ${duration} min`
+  const connected = session && sending !== 'over', lost = connected && sending === 'lost'
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col" role="dialog" aria-label="Simulación en vivo" style={{ background: STAGE }}>
-      <div className="px-4 py-2.5 border-b flex items-center gap-5 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
-        <button className={secondary} style={secondaryStyle}
-          onClick={() => {
-            const students = session && sending !== 'over' ? ' y se cerrará para los estudiantes conectados' : ''
-            const question = `Se va a borrar lo ocurrido en esta simulación${students} (puedes guardarlo antes con «Exportar PNG»). ¿Volver al editor?`
-            if (students ? window.confirm(question) : mayDiscard(question)) finish()
-          }}>
-          <ArrowLeft size={14} /> Volver al editor
-        </button>
-        <div className="min-w-0">
-          <p className="text-lead font-bold truncate" style={{ color: U.headerText }}>{scenario.name || 'Simulación en vivo'}</p>
-          <p className="text-note" style={{ color: U.textMuted }}>{status} · caso de {duration} min</p>
+    <div className="on-stage fixed inset-0 z-40 flex overflow-hidden" role="dialog" aria-label="Simulación en vivo" style={{ background: STAGE, color: ON_STAGE.text }}>
+      <div className="flex-1 min-w-0 flex flex-col">
+        <div className="flex flex-wrap items-center gap-x-7 gap-y-2 px-6 pt-3 pb-3.5 shrink-0">
+          <div style={{ flex: '1 1 190px', minWidth: 0 }}>
+            <button className="stage-link" onClick={() => {
+              const students = connected ? ' y se cerrará para los estudiantes conectados' : ''
+              const question = `Se va a borrar lo ocurrido en esta simulación${students} (puedes guardarlo antes con «Exportar PNG»). ¿Volver al editor?`
+              if (students ? window.confirm(question) : mayDiscard(question)) finish()
+            }}>
+              <ArrowLeft size={16} /> Volver al editor
+            </button>
+            <p className="title truncate" style={{ fontSize: 19, lineHeight: 1.3 }}>{scenario.name || 'Caso sin nombre'}</p>
+            <p className="text-ui truncate" style={{ color: ON_STAGE.muted }}>{status}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            {connected ? (
+              <button className="stage-button text-left" onClick={connectStudents} title="Mostrar el código en grande">
+                {lost ? <WifiOff size={18} style={{ color: uiThemeDark.warn }} /> : <Wifi size={18} />}
+                <span className="leading-tight">
+                  <span className="block text-lead tabular-nums leading-tight">Código {spacedCode(session.code)}</span>
+                  <span className="block text-note font-normal leading-tight" style={{ color: lost ? uiThemeDark.warn : ON_STAGE.muted }}>
+                    {lost ? 'Sin internet: no ven lo nuevo' : 'Transmitiendo'}
+                  </span>
+                </span>
+              </button>
+            ) : (
+              <button className="stage-button" disabled={creating} onClick={connectStudents}>
+                <Wifi size={16} /> {creating ? 'Creando código…' : session ? 'El código venció: crear otro' : 'Conectar estudiantes'}
+              </button>
+            )}
+            <button className="stage-button self-stretch" title="Abre la pantalla de estudiantes en otra ventana, para llevarla al proyector" onClick={openStudents}>
+              <MonitorUp size={16} /> Proyectar
+            </button>
+          </div>
+          <div className="monitor-small"><Readouts values={shown} /></div>
         </div>
-        {session && sending !== 'over' ? (
-          <button onClick={connectStudents} title="Mostrar el código en grande"
-            className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg border text-left" style={{ borderColor: U.borderStrong, background: U.cardBg }}>
-            {sending === 'lost' ? <WifiOff size={18} className="shrink-0" style={{ color: U.warn }} /> : <Wifi size={18} className="shrink-0" style={{ color: U.headerText }} />}
-            <span>
-              <span className="block text-lead font-bold tabular-nums leading-tight" style={{ color: U.headerText }}>Código {spacedCode(session.code)}</span>
-              <span className="block text-note leading-tight" style={{ color: sending === 'lost' ? U.warn : U.textMuted }}>
-                {sending === 'lost' ? 'Sin internet: los estudiantes no ven lo nuevo' : 'Transmitiendo a los estudiantes'}
-              </span>
-            </span>
-          </button>
-        ) : (
-          <button className={secondary} style={secondaryStyle} disabled={creating} onClick={connectStudents}>
-            <Wifi size={14} /> {creating ? 'Creando código…' : session ? 'El código venció: crear otro' : 'Conectar estudiantes'}
-          </button>
-        )}
-        <div className="ml-auto flex items-baseline gap-6 tabular-nums" style={{ color: U.headerText }}>
-          {[
-            { name: 'FCF', value: shown.fhr, unit: 'lpm', color: U.fhrText },
-            { name: 'TOCO', value: shown.toco, unit: 'mmHg', color: U.tocoText },
-            { name: 'Tiempo', value: shown.time, unit: '', color: U.headerText },
-          ].map(n => (
-            <div key={n.name} className="flex items-baseline gap-1.5">
-              <span className="text-note" style={{ color: U.textMuted }}>{n.name}</span>
-              <span className="text-2xl font-bold leading-none text-right" style={{ color: n.color, minWidth: '1.8em' }}>{n.value}</span>
-              {n.unit && <span className="text-note" style={{ color: U.textMuted }}>{n.unit}</span>}
-            </div>
-          ))}
-        </div>
-      </div>
 
-      <div className="flex-1 min-h-0 flex">
-        <div className="flex-1 min-w-0 flex flex-col">
-          <div className="flex-1 min-h-0 p-3">{view}</div>
-          <ComingList sim={sim} caseEnd={duration} onChange={() => replan(n => n + 1)} />
-        </div>
-        <InstructorPanel sim={sim} onChange={() => replan(n => n + 1)} />
-      </div>
+        <div className="flex-1 min-h-0">{view}</div>
+        <ComingList sim={sim} caseEnd={duration} onChange={() => replan(n => n + 1)} />
 
-      <div className="px-3 py-2.5 border-t flex items-center gap-x-3 gap-y-2 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
-        <div className="flex items-center gap-2">
-          <button onClick={() => setRunning(r => !r)}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-ui font-semibold transition-colors"
-            style={{ background: U.exportPrimaryBg, color: U.onPrimary, minWidth: 112 }}>
-            {running ? <><Pause size={14} /> Pausar</> : <><Play size={14} /> {sim.clock > 0 ? 'Continuar' : 'Iniciar'}</>}
-          </button>
-          <button className={secondary} style={secondaryStyle}
-            onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido, incluidos tus cambios (puedes guardarlo antes con «Exportar PNG»). ¿Reiniciar el caso desde el minuto 0?')) restart(scenario) }}>
-            <RotateCcw size={14} /> Reiniciar
-          </button>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-6 pt-2 pb-4 shrink-0">
+          <div className="flex items-center gap-2">
+            <button className="stage-button stage-go justify-center" style={{ minWidth: 112 }} onClick={() => setRunning(r => !r)}>
+              {running ? <><Pause size={16} /> Pausar</> : <><Play size={16} /> {sim.clock > 0 ? 'Continuar' : 'Iniciar'}</>}
+            </button>
+            <button className="stage-button"
+              onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido, incluidos tus cambios (puedes guardarlo antes con «Exportar PNG»). ¿Reiniciar el caso desde el minuto 0?')) restart(scenario) }}>
+              <RotateCcw size={16} /> Reiniciar
+            </button>
+          </div>
+          <Segmented label="Papel" value={cmPerMin} onChange={setCmPerMin} options={PAPER_SPEEDS.map(v => ({ value: v, label: `${v} cm/min` }))} />
+          <Segmented label="Avance" name="Avance del tiempo" value={rate} onChange={setRate} options={[1, 5, 10].map(v => ({ value: v, label: `${v}×` }))} />
+          <input ref={fileRef} type="file" accept=".json,application/json" className="hidden"
+            onChange={ev => {
+              const file = ev.target.files?.[0]
+              ev.target.value = ''
+              if (file) loadScenario(file)
+            }}
+          />
+          <div className="flex items-center gap-4 ml-auto">
+            <button className="stage-link" onClick={() => fileRef.current?.click()}><FolderOpen size={16} /> Cargar escenario</button>
+            <button className="stage-link" disabled={sim.clock === 0} title={`Descarga todo lo ocurrido hasta ahora, a ${cmPerMin} cm/min`} onClick={exportLive}><Download size={16} /> Exportar PNG</button>
+          </div>
         </div>
-        <Segmented label="Papel" value={cmPerMin} onChange={setCmPerMin} options={PAPER_SPEEDS.map(v => ({ value: v, label: `${v} cm/min` }))} />
-        <Segmented label="Avance del tiempo" value={rate} onChange={setRate} options={[1, 5, 10].map(v => ({ value: v, label: `${v}×` }))} />
-        <input ref={fileRef} type="file" accept=".json,application/json" className="hidden"
-          onChange={ev => {
-            const file = ev.target.files?.[0]
-            ev.target.value = ''
-            if (file) loadScenario(file)
-          }}
-        />
-        <button className={`${secondary} ml-auto`} style={secondaryStyle} disabled={sim.clock === 0} title={`Descarga todo lo ocurrido hasta ahora, a ${cmPerMin} cm/min`} onClick={exportLive}>
-          <Download size={14} /> Exportar PNG
-        </button>
-        <button className={secondary} style={secondaryStyle} onClick={() => fileRef.current?.click()}>
-          <FolderOpen size={14} /> Cargar escenario
-        </button>
-        <button className={secondary} style={secondaryStyle} onClick={openStudents}>
-          <MonitorUp size={14} /> Abrir pantalla de estudiantes
-        </button>
       </div>
+      <InstructorPanel sim={sim} onChange={() => replan(n => n + 1)} />
       {showCode && session && <CodeDialog code={session.code} onClose={() => setShowCode(false)} />}
     </div>
   )
@@ -3912,7 +3897,6 @@ function LiveScreen({ initial, resume, onExit }: { initial: Scenario; resume: Sa
 const spacedCode = (code: string) => `${code.slice(0, 3)} ${code.slice(3)}`
 const cleanCode = (text: string) => text.replace(/\D/g, '').slice(0, 6)
 function CodeDialog({ code, onClose }: { code: string; onClose: () => void }) {
-  const U = useUI()
   const [copied, setCopied] = useState(false)
   const copy = () => navigator.clipboard.writeText(`${window.location.origin}/?${CODE_PARAM}=${code}`).then(() => setCopied(true), () => window.alert('No se pudo copiar el enlace.'))
   useEffect(() => {
@@ -3921,20 +3905,15 @@ function CodeDialog({ code, onClose }: { code: string; onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: SCRIM }} onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label="Código para los estudiantes" onClick={e => e.stopPropagation()}
-        className="w-full rounded-2xl border shadow-2xl text-center" style={{ maxWidth: 760, background: U.panelBg, borderColor: U.borderStrong, padding: 'clamp(24px, 5vw, 48px)' }}>
-        <p style={{ color: U.textMuted, fontSize: 'clamp(16px, 2.4vw, 24px)' }}>Entra a</p>
-        <p className="font-bold break-all" style={{ color: U.headerText, fontSize: 'clamp(20px, 4vw, 38px)' }}>{window.location.host}</p>
-        <p className="mt-6" style={{ color: U.textMuted, fontSize: 'clamp(16px, 2.4vw, 24px)' }}>Elige Estudiante y escribe el código</p>
-        <p className="figure tabular-nums whitespace-nowrap" style={{ color: U.accent, fontSize: 'clamp(52px, 13vw, 132px)', lineHeight: 1.15 }}>{spacedCode(code)}</p>
-        <div className="flex justify-center gap-3 mt-7 flex-wrap">
-          <button onClick={copy} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-lead font-semibold"
-            style={{ borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }}>
-            {copied ? <><Check size={16} /> Enlace copiado</> : <><Copy size={16} /> Copiar enlace directo</>}
-          </button>
-          <button autoFocus onClick={onClose} className="px-5 py-2.5 rounded-lg text-lead font-semibold" style={{ background: U.exportPrimaryBg, color: U.onPrimary }}>Listo</button>
-        </div>
+    <div role="dialog" aria-modal="true" aria-label="Código para los estudiantes" className="code-scene fixed inset-0 z-50" style={{ background: STAGE }}>
+      <p className="code-hint">Entra a esta página</p>
+      <p className="code-place">{window.location.host}</p>
+      <p className="code-hint">y escribe el código</p>
+      <p className="sr-only">{spacedCode(code)}</p>
+      <div className="cover-code figure" aria-hidden="true">{[...code].map((n, i) => <span key={i}>{n}</span>)}</div>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <button autoFocus onClick={onClose} className="stage-button stage-go text-lead">Listo</button>
+        <button onClick={copy} className="stage-link text-lead">{copied ? <><Check size={18} /> Enlace copiado</> : <><Copy size={18} /> Copiar enlace directo</>}</button>
       </div>
     </div>
   )
@@ -3990,48 +3969,29 @@ function StudentScreen({ connect, onLeave }: {
     return () => { gone = true; lock?.release(); document.removeEventListener('visibilitychange', keepOn) }
   }, [])
 
-  const button = 'inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-lead font-semibold shadow-lg'
-  const light = { background: '#ffffff', color: INK }
   if (status === 'over') return (
-    <div className="flex flex-col items-center justify-center gap-6 px-6 text-center" style={{ background: STAGE, height: '100dvh' }}>
-      <p className="title text-2xl" style={{ color: ON_STAGE.text }}>La simulación terminó</p>
-      <button className={button} style={light} onClick={() => onLeave?.()}>Volver al inicio</button>
-    </div>
+    <Cover>
+      <h1>La simulación terminó</h1>
+      <p className="cover-hint">Para ver otra, vuelve al inicio y escribe el código nuevo.</p>
+      <div className="cover-actions"><button className="cover-go" onClick={() => onLeave?.()}>Volver al inicio</button></div>
+    </Cover>
   )
 
-  const big = 'min(13vh, 10.5vw, 170px)', small = 'clamp(12px, 2.6vh, 30px)'
   return (
-    <div className="flex flex-col overflow-hidden select-none" style={{ background: STAGE, height: '100dvh', cursor: pointer ? 'default' : 'none' }}>
-      <div className="shrink-0 flex items-end justify-between px-[3vw] py-[2vh] tabular-nums" style={{ gap: '3vw' }}>
-        {[
-          { name: 'FCF', unit: 'lpm', value: n?.fhr, color: '#6fd3e4' },
-          { name: 'TOCO', unit: 'mmHg', value: n?.toco, color: '#f3b04c' },
-          { name: 'Tiempo', unit: '', value: n?.time, color: ON_STAGE.text },
-        ].map(({ name, unit, value, color }) => (
-          <div key={name} style={{ color }}>
-            <p style={{ fontSize: small, lineHeight: 1.2, color: ON_STAGE.muted }}>{unit ? `${name}, ${unit}` : name}</p>
-            <p className="figure" style={{ fontSize: big, lineHeight: 1 }}>{value ?? '---'}</p>
-          </div>
-        ))}
-      </div>
-      <div className="flex-1 min-h-0 px-3 pb-3 relative">
+    <div className="on-stage monitor" data-pointer={pointer || undefined} style={{ background: STAGE, color: ON_STAGE.text, '--ratio': PAPER_RATIO } as React.CSSProperties}>
+      <Readouts values={n} />
+      <div className="monitor-paper">
         {view}
-        {!n && <p className="absolute inset-0 flex items-center justify-center" style={{ color: ON_STAGE.muted, fontSize: small }}>Esperando la señal del monitor</p>}
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 whitespace-nowrap">
-          {status === 'lost' && <p role="status" className="px-4 py-2 rounded-lg text-lead font-semibold text-white" style={{ background: uiThemeLight.warn }}>Sin señal. Reconectando…</p>}
-          {past && <button onClick={toPresent} className={button} style={{ background: INK, color: '#ffffff' }}><SkipForward size={16} /> Volver al presente</button>}
-        </div>
+        {!n && <p className="monitor-wait">Esperando la señal del monitor</p>}
+        {status === 'lost' && <p role="status" className="monitor-lost" style={{ background: uiThemeLight.warn }}><WifiOff size={18} /> Sin señal. Reconectando…</p>}
       </div>
-      {pointer && (
-        <div className="fixed bottom-6 right-6 flex gap-3">
-          {onLeave && <button onClick={() => onLeave()} className={button} style={light}><LogOut size={16} /> Salir</button>}
-          {!document.fullscreenElement && document.documentElement.requestFullscreen && (
-            <button onClick={() => { document.documentElement.requestFullscreen(); setPointer(false) }} className={button} style={light}>
-              <Maximize size={16} /> Pantalla completa
-            </button>
-          )}
-        </div>
-      )}
+      <div className="monitor-foot">
+        {past && <button onClick={toPresent} className="stage-button stage-go"><SkipForward size={16} /> Volver al presente</button>}
+        {!past && !document.fullscreenElement && document.documentElement.requestFullscreen && (
+          <button onClick={() => { document.documentElement.requestFullscreen(); setPointer(false) }} className="stage-link monitor-quiet"><Maximize size={16} /> <span className="monitor-label">Pantalla completa</span></button>
+        )}
+        {!past && onLeave && <button onClick={() => onLeave()} className="stage-link monitor-quiet"><LogOut size={16} /> Salir</button>}
+      </div>
     </div>
   )
 }

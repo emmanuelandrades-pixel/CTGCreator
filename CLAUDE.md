@@ -338,6 +338,10 @@ Reemplaza la paleta de la sección 8.
 - **Listas del panel:** `EventCard` es una fila a todo el ancho; cerrada muestra sus valores y su silueta (`outlineOf`, dibujada por el motor), abierta sus controles. Los tramos usan `SegmentRow` y `SegmentEditor`.
 - **Papel del editor:** llega siempre al borde de la ventana (`BlankPaper` completa lo que sobra). `drawCTG` recibe los puntos por píxel de la pantalla para verse nítido: las coordenadas son las mismas, solo cambia la resolución.
 - **Guía de eventos:** `EventGuide`, bajo el papel y a su misma escala de tiempo. Formas de `effectOf` (el motor), medidas de `decelMeasure`: quimiorreceptora y precoz, del acmé al nadir; barorreceptora, segundos de caída; prolongada, cuánto dura. Se ajusta al alto disponible. Existe solo en el editor, nunca en la simulación ni para los estudiantes.
+- **Simulación en vivo:** `LiveScreen` sigue la misma idea al revés: el papel llega de borde a borde y se mete bajo el panel del instructor, a la derecha. Los controles van sobre el fondo azul con las clases `stage-…`. «Lo que viene» usa las siluetas del motor y tiene alto fijo, para que el papel no cambie de tamaño.
+- **Aguja:** `drawLive` marca el instante actual con una línea y un triángulo (`INK`); reemplaza a los puntos de color.
+- **Pantalla de estudiantes:** `StudentScreen` es una grilla CSS (`.monitor…`) con tres formas: proyector, teléfono vertical y teléfono acostado (números al lado). `Readouts` dibuja los tres números, también los del instructor. Los botones van bajo el papel, nunca encima.
+- **Código en grande:** `CodeDialog` ocupa toda la pantalla y usa las mismas casillas (`.cover-code`) que llenan los estudiantes.
 - **Íconos:** `lucide-react`; nada de emojis ni símbolos de texto como ícono.
 - **Logo:** `logo.svg` en la interfaz. `logo-icon.png` se conserva porque lo usa la exportación a PNG, que no debe cambiar.
 - **Intocable:** los colores y la letra dentro del papel (`theme()` y las funciones que dibujan), para que los casos guardados se vean igual.
