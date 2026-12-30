@@ -656,7 +656,7 @@ const DECEL_SHORT_NAME: Record<Decel['type'], string> = {
   variableComplicatedDepth: 'Barorreceptora complicada (nadir)',
   variableComplicatedAmplitude: 'Barorreceptora complicada (amplitud)',
   variableShoulders: 'Barorreceptora con hombros',
-  late: 'Tardía', early: 'Precoz', prolonged: 'Prolongada',
+  late: 'Quimiorreceptora', early: 'Precoz', prolonged: 'Prolongada',
 }
 
 // Minutos que ocupa cada elemento en el trazado (para ubicarlo y resaltarlo).
@@ -2403,7 +2403,7 @@ const DECEL_TYPE_OPTIONS: PictureOption<Decel['type']>[] = [
   { value: 'variableComplicatedDepth', label: 'Barorreceptora complicada', hint: 'Regla de los 60: nadir ≤60 lpm' },
   { value: 'variableComplicatedAmplitude', label: 'Barorreceptora complicada', hint: 'Regla de los 60: amplitud ≥60 lpm' },
   { value: 'variableShoulders', label: 'Barorreceptora con hombros' },
-  { value: 'late', label: 'Tardía (quimiorreceptora)', hint: 'Nadir 1 min después del acmé' },
+  { value: 'late', label: 'Quimiorreceptora', hint: 'Nadir 1 min después del acmé' },
   { value: 'early', label: 'Precoz (espejo)', hint: 'Nadir coincide con el acmé' },
   { value: 'prolonged', label: 'Prolongada', hint: '4 min' },
 ]
@@ -2503,7 +2503,7 @@ function AssistedPanel({ params: p, onChange, onGenerate, hasExistingWork }: {
 
       <SectionTitle color="#f59e0b">Contracciones</SectionTitle>
       <Slider label="Frecuencia" value={p.contrFreq10} min={1} max={6} unit="en 10 min" color={TOCO_COLOR}
-        note={p.contrFreq10 >= 5 ? 'Taquisistolia' : undefined}
+        note={p.contrFreq10 > 5 ? 'Taquisistolia' : undefined}
         onChange={v => set('contrFreq10', v)} />
       <SelectField label="Intensidad" value={p.contrIntensidad} onChange={v => set('contrIntensidad', v)} options={[
         { value: 'normal', label: 'Normal' }, { value: 'intensa', label: 'Intensa' },
@@ -2874,7 +2874,7 @@ const LIVE_EVENTS: { type: LiveEvent; label: string; picture: Picture }[] = [
   { type: 'accel', label: 'Aceleración', picture: accelPicture('natural') },
   { type: 'variable', label: 'Barorreceptora', picture: typePicture('variable') },
   { type: 'early', label: 'Precoz', picture: typePicture('early') },
-  { type: 'late', label: 'Tardía', picture: typePicture('late') },
+  { type: 'late', label: 'Quimiorreceptora', picture: typePicture('late') },
   { type: 'prolonged', label: 'Prolongada', picture: typePicture('prolonged') },
 ]
 
@@ -2900,7 +2900,7 @@ function InstructorPanel({ sim, onChange }: { sim: LiveSim; onChange: () => void
           </button>
         ))}
       </div>
-      <p className="text-[11px] mt-1.5" style={{ color: U.textFaint }}>Precoz y tardía se acoplan a la próxima contracción.</p>
+      <p className="text-[11px] mt-1.5" style={{ color: U.textFaint }}>Precoz y quimiorreceptora se acoplan a la próxima contracción.</p>
 
       <SectionTitle color={U.accent}>Frecuencia cardíaca fetal</SectionTitle>
       <Slider label="FCF Basal" value={Math.round(goal.baseline)} min={60} max={210} jump={5} unit="lpm" color={U.fhrText}
@@ -2918,7 +2918,7 @@ function InstructorPanel({ sim, onChange }: { sim: LiveSim; onChange: () => void
         note={per10 === 0 ? 'Sin contracciones' : per10 > 5 ? 'Taquisistolia' : undefined} onChange={v => run(() => setFrequency(sim, v))} />
       <Slider label="Intensidad" value={rhythm.amplitude} min={20} max={100} jump={5} unit="mmHg" color={TOCO_COLOR}
         onChange={v => run(() => setIntensity(sim, v))} />
-      <p className="text-[11px]" style={{ color: U.textFaint }}>Cambian las que aún no empiezan. Las tardías y precoces pendientes las siguen.</p>
+      <p className="text-[11px]" style={{ color: U.textFaint }}>Cambian las que aún no empiezan. Las quimiorreceptoras y precoces pendientes las siguen.</p>
     </aside>
   )
 }
