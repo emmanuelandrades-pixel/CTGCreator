@@ -3478,7 +3478,7 @@ export default function App() {
       <div className="flex-1 flex flex-col overflow-hidden">
 
         {/* Top bar */}
-        <div className="px-5 py-2.5 border-b flex items-center gap-4 shrink-0" style={{ background: U.panelBg, borderColor: U.border }}>
+        <div className="px-5 py-2.5 border-b flex items-center gap-4 shrink-0 whitespace-nowrap" style={{ background: U.panelBg, borderColor: U.border }}>
           <span className="text-[11px] font-bold uppercase tracking-widest" style={{ color: U.textFaint }}>Vista previa</span>
           <span className="text-xs font-bold" style={{ color: U.fhrText }}>FCF {activeSeg?.baseline ?? 140} lpm</span>
           <span className="text-xs font-semibold" style={{ color: varColor(activeSeg?.varAmp ?? 8) }}>
@@ -3489,14 +3489,14 @@ export default function App() {
           {accels.length > 0 && <span className="text-xs text-emerald-500">{accels.length} acel.</span>}
           {decels.length > 0 && <span className="text-xs text-purple-500">{decels.length} desacel.</span>}
           {contractions.length > 0 && <span className="text-xs text-amber-500">{contractions.length} contrac.</span>}
-          <span className="ml-auto text-[11px] px-2.5 py-1 rounded-full border" style={{ borderColor: U.borderStrong, color: U.textMuted }}>
+          <span className="ml-auto min-w-0 truncate text-[11px] px-2.5 py-1 rounded-full border" title="clic en un elemento → editar · doble clic → nuevo tramo" style={{ borderColor: U.borderStrong, color: U.textMuted }}>
             clic en un elemento → editar · doble clic → nuevo tramo
           </span>
           <button
             onClick={() => setLive({ name: caseName, config: {
               segments, accels, duration, decels, contractions, tocoSegments, engine, seed, cycling, paper, activeSegTime: 0, activeTocoSegTime: 0,
             } })}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-white text-xs font-semibold whitespace-nowrap transition-colors"
+            className="shrink-0 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-white text-xs font-semibold whitespace-nowrap transition-colors"
             style={{ background: U.exportPrimaryBg }}
           ><Play size={13} /> Simulación en vivo</button>
         </div>
