@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useId, createContext, useContext } from 'react'
+import { ArrowLeft, FolderOpen, Pause, Play, RotateCcw } from 'lucide-react'
 
 // ── Tema de interfaz (claro «gris suave» / oscuro) ────────
 // Independiente del estilo del trazado (papel/pantalla). Mantiene la paleta
@@ -1345,19 +1346,11 @@ function tocoSampler(config: CTGConfig): (t: number, x: number) => { v: number; 
   }
 }
 
-// ── Draw CTG ──────────────────────────────────────────────
-function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
-  const { segments, duration, activeSegTime, paper, tocoSegments, activeTocoSegTime, highlight } = config
-  const th = theme(paper)
-  const W = Math.round(duration * PX_PER_MIN)
-  canvas.width  = W
-  canvas.height = CANVAS_H
-  const ctx = canvas.getContext('2d')!
-
-  ctx.fillStyle = th.bg
-  ctx.fillRect(0, 0, W, CANVAS_H)
-
-  // Grid — papel CTG chileno, 1 cm/min
+// ── Papel ─────────────────────────────────────────────────
+// Papel CTG chileno entre las posiciones x0 y x1. La cuadrícula se mide en cm de papel (PX_PER_MIN px
+// cada uno, de cm0 a cm1) y es siempre la misma; `cmPerMin` solo decide a qué minuto corresponde cada cm.
+function drawPaper(ctx: CanvasRenderingContext2D, th: ReturnType<typeof theme>, x0: number, x1: number, cm0: number, cm1: number, cmPerMin: number) {
+  const from = (step: number) => Math.max(1, Math.ceil(cm0 / step)) * step // primera marca visible (nunca en 0)
   ctx.setLineDash([])
   // Horizontal FCF: línea fina cada 10 lpm, marcada cada 30 lpm
   for (let fhr = FHR_MIN; fhr <= FHR_MAX; fhr += 10) {
@@ -1365,48 +1358,48 @@ function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
     const major = fhr % 30 === 0
     ctx.strokeStyle = major ? th.hMajor : th.hMinor
     ctx.lineWidth   = major ? 0.8 : 0.5
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke()
   }
-  // Vertical tiempo: línea clara cada 0,5 cm (0,5 min), oscura cada 3 min
-  for (let half = 0; half <= duration * 2; half++) {
+  // Vertical tiempo: línea clara cada 0,5 cm, oscura cada 3 cm (3 min a 1 cm/min, 1 min a 3 cm/min)
+  for (let half = Math.ceil(cm0 * 2); half <= cm1 * 2; half++) {
     const x = (half / 2) * PX_PER_MIN
-    const major = half % 6 === 0   // cada 3 min
+    const major = half % 6 === 0
     ctx.strokeStyle = major ? th.vMajor : th.vMinor
     ctx.lineWidth   = major ? 1.0 : 0.5
     ctx.beginPath(); ctx.moveTo(x, FHR_TOP);   ctx.lineTo(x, FHR_BOTTOM + 10); ctx.stroke()
     ctx.beginPath(); ctx.moveTo(x, TOCO_TOP - 6); ctx.lineTo(x, TOCO_BOTTOM);  ctx.stroke()
   }
   // Separador FCF / TOCO
-  ctx.strokeStyle = th.tocoSep; ctx.lineWidth = 1; ctx.setLineDash([3, 5])
-  ctx.beginPath(); ctx.moveTo(0, TOCO_TOP - 6); ctx.lineTo(W, TOCO_TOP - 6); ctx.stroke()
-  ctx.setLineDash([])
+  ctx.strokeStyle = th.tocoSep; ctx.lineWidth = 1; ctx.setLineDash([3, 5]); ctx.lineDashOffset = x0
+  ctx.beginPath(); ctx.moveTo(x0, TOCO_TOP - 6); ctx.lineTo(x1, TOCO_TOP - 6); ctx.stroke()
+  ctx.setLineDash([]); ctx.lineDashOffset = 0
   // Horizontal TOCO cada 25 mmHg (0–100); bordes 0 y 100 algo más marcados
   ;[0, 25, 50, 75, 100].forEach(p => {
     ctx.strokeStyle = th.tocoH; ctx.lineWidth = (p === 0 || p === 100) ? 0.7 : 0.5
     const y = tocoToPx(p)
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke()
   })
-  // Etiquetas de tiempo cada 3 min (sobre las líneas oscuras)
+  // Minutos, sobre las líneas oscuras
   ctx.fillStyle = th.timeLabel; ctx.font = '9px system-ui'; ctx.textAlign = 'center'
-  for (let m = 3; m <= duration; m += 3) ctx.fillText(m + "'", m * PX_PER_MIN, CANVAS_H - 3)
-  // Escala FCF (lpm) reimpresa cada 10 min
+  for (let cm = from(3); cm <= cm1; cm += 3) ctx.fillText(cm / cmPerMin + "'", cm * PX_PER_MIN, CANVAS_H - 3)
+  // Escala FCF (lpm) reimpresa cada 10 cm
   ctx.font = '8.5px system-ui'; ctx.textAlign = 'right'
-  for (let m = 10; m <= duration; m += 10) {
+  for (let cm = from(10); cm <= cm1; cm += 10) {
     ;[240, 210, 180, 150, 120, 90, 60, 30].forEach(fhr => {
       const y = fhrToPx(fhr)
       ctx.fillStyle = th.fhrLabelBox
-      ctx.fillRect(m * PX_PER_MIN - 28, y - 7, 26, 13)
+      ctx.fillRect(cm * PX_PER_MIN - 28, y - 7, 26, 13)
       ctx.fillStyle = th.fhrLabelText
-      ctx.fillText(String(fhr), m * PX_PER_MIN - 4, y + 4)
+      ctx.fillText(String(fhr), cm * PX_PER_MIN - 4, y + 4)
     })
   }
-  // Escala TOCO reimpresa cada 5 min, ALTERNANDO mmHg / kPa (papel chileno):
-  // eje izq (0') mmHg · 5' kPa · 10' mmHg · 15' kPa …  Unidad al pie de cada columna.
+  // Escala TOCO reimpresa cada 5 cm, ALTERNANDO mmHg / kPa (papel chileno):
+  // eje izq (0) mmHg · 5 cm kPa · 10 cm mmHg · 15 cm kPa …  Unidad al pie de cada columna.
   // 1 kPa = 7.5 mmHg → kPa 2,4,…12 en mmHg 15,30,…90
   ctx.font = '8px system-ui'; ctx.textAlign = 'right'
-  for (let m = 5; m <= duration; m += 5) {
-    const xr = m * PX_PER_MIN
-    const isKpa = (m / 5) % 2 === 1   // 5,15,25 → kPa ; 10,20 → mmHg
+  for (let cm = from(5); cm <= cm1; cm += 5) {
+    const xr = cm * PX_PER_MIN
+    const isKpa = (cm / 5) % 2 === 1   // 5,15,25 → kPa ; 10,20 → mmHg
     const ticks = isKpa ? [2, 4, 6, 8, 10, 12] : [25, 50, 75, 100]
     const unit  = isKpa ? 'kPa' : 'mmHg'
     ticks.forEach(v => {
@@ -1421,6 +1414,21 @@ function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
     ctx.fillStyle = th.tocoLabel
     ctx.fillText(unit, xr - 4, TOCO_BOTTOM - 2)
   }
+}
+
+// ── Draw CTG ──────────────────────────────────────────────
+function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
+  const { segments, duration, activeSegTime, paper, tocoSegments, activeTocoSegTime, highlight } = config
+  const th = theme(paper)
+  const W = Math.round(duration * PX_PER_MIN)
+  canvas.width  = W
+  canvas.height = CANVAS_H
+  const ctx = canvas.getContext('2d')!
+
+  ctx.fillStyle = th.bg
+  ctx.fillRect(0, 0, W, CANVAS_H)
+
+  drawPaper(ctx, th, 0, W, 0, duration, 1)
 
   // Elemento seleccionado desde el panel: franja suave sobre su zona
   if (highlight) {
@@ -1498,6 +1506,111 @@ function drawCTG(canvas: HTMLCanvasElement, config: CTGConfig) {
   }
   ctx.stroke()
   ctx.shadowBlur = 0
+}
+
+// ── Simulación en vivo ────────────────────────────────────
+// La línea se guarda valor por valor a medida que sale (LIVE_HZ por segundo) y después solo se dibuja:
+// lo ya emitido no se vuelve a calcular, así que no puede cambiar. En los segundos enteros el valor es
+// exactamente el del editor.
+const LIVE_HZ = 4
+const PAPER_SPEEDS = [1, 3] // cm/min
+interface LiveSample { fhr: number | null; toco: number; tocoLost: boolean }
+interface LiveSim { samples: LiveSample[]; clock: number; at: (x: number) => LiveSample } // clock = segundos transcurridos
+
+function liveSampler(config: CTGConfig): (x: number) => LiveSample {
+  const fhrAt = fhrSampler(config), tocoAt = tocoSampler(config)
+  // Con el motor 2 y buena señal, la FCF es una curva continua y se puede pedir en cualquier instante. Lo demás
+  // trae ruido propio de cada segundo: entre dos segundos se une con una recta, como en el editor.
+  const continuous = (t: number) => (config.engine ?? 1) >= 2 && getSegmentValues(config.segments, t).artifact === 0
+  return x => {
+    const x0 = Math.floor(x), f = x - x0
+    const fhr0 = fhrAt(x0 / 60, x0), toco0 = tocoAt(x0 / 60, x0)
+    if (f === 0) return { fhr: fhr0, toco: toco0.v, tocoLost: toco0.lost }
+    const x1 = x0 + 1, toco1 = tocoAt(x1 / 60, x1)
+    const between = () => {
+      const fhr1 = fhrAt(x1 / 60, x1)
+      return fhr0 === null || fhr1 === null ? null : lerp(fhr0, fhr1, f)
+    }
+    return {
+      fhr: continuous(x / 60) ? fhrAt(x / 60, x) : between(),
+      toco: lerp(toco0.v, toco1.v, f), tocoLost: toco0.lost || toco1.lost,
+    }
+  }
+}
+const startLive = (config: CTGConfig): LiveSim => {
+  const at = liveSampler(config)
+  return { samples: [at(0)], clock: 0, at }
+}
+// Avanza el reloj y agrega al final lo que falte. Devuelve si salió algo nuevo.
+function advanceLive(sim: LiveSim, seconds: number) {
+  const before = sim.samples.length
+  sim.clock += seconds
+  while (sim.samples.length <= sim.clock * LIVE_HZ) sim.samples.push(sim.at(sim.samples.length / LIVE_HZ))
+  return sim.samples.length > before
+}
+
+// Dibuja lo emitido en un lienzo de width × height px, con el punto actual siempre a la vista.
+// Solo necesita los valores y la velocidad del papel: no sabe nada del caso.
+const LIVE_HEAD = 0.9 // el papel empieza a correr cuando el trazo llega a esta parte del ancho
+function drawLive(canvas: HTMLCanvasElement, samples: LiveSample[], cmPerMin: number, paper: boolean, width: number, height: number) {
+  const th = theme(paper), dpr = window.devicePixelRatio || 1, scale = height / CANVAS_H * dpr
+  const w = Math.round(width * dpr), h = Math.round(height * dpr)
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
+  const ctx = canvas.getContext('2d')!
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
+  const W = w / scale, room = W - AXIS_W
+  ctx.fillStyle = th.bg; ctx.fillRect(0, 0, W, CANVAS_H + 1)
+
+  const pxPerSample = cmPerMin * PX_PER_MIN / 60 / LIVE_HZ
+  const last = samples.length - 1, head = last * pxPerSample
+  const x0 = Math.round(Math.max(0, head - room * LIVE_HEAD) * scale) / scale, x1 = x0 + room // en píxeles enteros, para que no tiemble
+  ctx.save()
+  ctx.beginPath(); ctx.rect(AXIS_W, 0, room, CANVAS_H); ctx.clip()
+  ctx.translate(AXIS_W - x0, 0)
+  drawPaper(ctx, th, x0, x1, Math.max(0, x0 / PX_PER_MIN - 1), x1 / PX_PER_MIN + 1, cmPerMin)
+  // Velocidad del papel, impresa cada 6 cm
+  ctx.fillStyle = th.timeLabel; ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'left'
+  for (let cm = Math.floor(x0 / PX_PER_MIN / 6) * 6; cm * PX_PER_MIN < x1; cm += 6) ctx.fillText(`${cmPerMin} cm/min`, cm * PX_PER_MIN + 4, FHR_TOP - 8)
+
+  const first = Math.max(0, Math.floor(x0 / pxPerSample) - 1)
+  const line = (color: string, width: number, y: (s: LiveSample) => number | null) => {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = 'round'
+    ctx.beginPath()
+    let penDown = false
+    for (let i = first; i <= last; i++) {
+      const v = y(samples[i])
+      if (v === null) { penDown = false; continue }
+      if (penDown) ctx.lineTo(i * pxPerSample, v)
+      else { ctx.moveTo(i * pxPerSample, v); penDown = true }
+    }
+    ctx.stroke()
+  }
+  ctx.fillStyle = th.tocoFill
+  ctx.beginPath(); ctx.moveTo(first * pxPerSample, TOCO_BOTTOM)
+  for (let i = first; i <= last; i++) ctx.lineTo(i * pxPerSample, tocoToPx(samples[i].toco))
+  ctx.lineTo(head, TOCO_BOTTOM); ctx.closePath(); ctx.fill()
+  const tocoY = (s: LiveSample) => s.tocoLost ? null : tocoToPx(s.toco)
+  const fhrY = (s: LiveSample) => s.fhr === null ? null : fhrToPx(clamp(s.fhr, FHR_MIN, FHR_MAX))
+  line(th.toco, 1.5, tocoY)
+  ctx.shadowColor = th.fhrGlow; ctx.shadowBlur = th.fhrGlowBlur
+  line(th.fhr, th.fhrLineWidth, fhrY)
+  ctx.shadowBlur = 0
+  // Punto actual de cada línea
+  ;([[fhrY, paper ? '#0891b2' : th.fhr], [tocoY, TOCO_COLOR]] as const).forEach(([y, color]) => {
+    const v = y(samples[last])
+    if (v === null) return
+    ctx.fillStyle = color
+    ctx.beginPath(); ctx.arc(head, v, 2.6, 0, 2 * Math.PI); ctx.fill()
+  })
+  ctx.restore()
+
+  // Escala fija a la izquierda
+  ctx.textAlign = 'right'
+  ctx.fillStyle = th.timeLabel; ctx.font = '9px system-ui'
+  ;[240, 210, 180, 150, 120, 90, 60, 30].forEach(fhr => ctx.fillText(String(fhr), AXIS_W - 5, fhrToPx(fhr) + 3))
+  ctx.fillStyle = th.tocoLabel; ctx.font = '8px system-ui'
+  ;[100, 75, 50, 25].forEach(p => ctx.fillText(String(p), AXIS_W - 5, tocoToPx(p) + 3))
+  ctx.font = 'bold 7px system-ui'; ctx.fillText('mmHg', AXIS_W - 5, TOCO_BOTTOM - 2)
 }
 
 // ── Exportación PNG con tamaño físico real (solo para descarga) ──
@@ -2507,6 +2620,165 @@ function SplashScreen({ visible }: { visible: boolean }) {
   )
 }
 
+// ── Pantalla de simulación en vivo ────────────────────────
+function Segmented({ label, value, options, onChange }: {
+  label: string; value: number; options: { value: number; label: string }[]; onChange: (v: number) => void
+}) {
+  const U = useUI()
+  return (
+    <div className="flex items-center gap-2" role="group" aria-label={label}>
+      <span className="text-[11px]" style={{ color: U.textMuted }}>{label}</span>
+      <div className="flex rounded-lg border overflow-hidden" style={{ borderColor: U.borderStrong }}>
+        {options.map((o, i) => (
+          <button key={o.value} onClick={() => onChange(o.value)} aria-pressed={o.value === value}
+            className="px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors"
+            style={{
+              background: o.value === value ? U.accent : U.cardBg, color: o.value === value ? '#ffffff' : U.textMuted,
+              borderLeft: i ? `1px solid ${U.borderStrong}` : undefined,
+            }}
+          >{o.label}</button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+const clockText = (seconds: number) => {
+  const s = Math.floor(seconds), two = (n: number) => String(n).padStart(2, '0')
+  return s < 3600 ? `${two(Math.floor(s / 60))}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`
+}
+
+interface Scenario { name: string; config: CTGConfig }
+
+function LiveScreen({ initial, onExit }: { initial: Scenario; onExit: () => void }) {
+  const U = useUI()
+  const [scenario, setScenario] = useState(initial)
+  const simRef = useRef<LiveSim>()
+  const sim = simRef.current ??= startLive(initial.config)
+  const [running, setRunning] = useState(false)
+  const [rate, setRate] = useState(1)           // avance del tiempo
+  const [cmPerMin, setCmPerMin] = useState(1)   // velocidad del papel
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  const [, refresh] = useState(0)               // vuelve a escribir los números cuando cambia el segundo
+  const areaRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const { paper, duration } = scenario.config
+
+  useEffect(() => {
+    const area = areaRef.current!
+    const watch = new ResizeObserver(() => setSize({ width: area.clientWidth, height: Math.min(area.clientHeight, CANVAS_H * 2.4) }))
+    watch.observe(area)
+    return () => watch.disconnect()
+  }, [])
+
+  const draw = useRef(() => {})
+  draw.current = () => {
+    if (canvasRef.current && size.width > AXIS_W && size.height > 0) drawLive(canvasRef.current, simRef.current!.samples, cmPerMin, paper, size.width, size.height)
+  }
+  useEffect(() => draw.current(), [size, cmPerMin, scenario])
+
+  // El avance se mide con el reloj del computador, así el tiempo es exacto aunque la pantalla se atrase.
+  useEffect(() => {
+    if (!running) return
+    let last = performance.now()
+    const id = window.setInterval(() => {
+      const now = performance.now()
+      const fresh = advanceLive(simRef.current!, (now - last) / 1000 * rate)
+      last = now
+      if (!fresh) return
+      draw.current()
+      refresh(Math.floor(simRef.current!.clock))
+    }, 40)
+    return () => window.clearInterval(id)
+  }, [running, rate])
+
+  const mayDiscard = (question: string) => sim.clock < 60 || window.confirm(question)
+  const restart = (next: Scenario) => {
+    setRunning(false)
+    simRef.current = startLive(next.config)
+    setScenario({ ...next }) // objeto nuevo: obliga a dibujar otra vez aunque el caso sea el mismo
+  }
+  const loadScenario = (file: File) => {
+    setRunning(false)
+    file.text().then(text => {
+      const parsed = parseCaseFile(text)
+      if (parsed.ok === false) { window.alert(`No se pudo cargar "${file.name}".\n\n${parsed.error}`); return }
+      if (!mayDiscard('Se va a borrar lo ocurrido en esta simulación. ¿Cargar el nuevo escenario?')) return
+      const { name, ...c } = parsed.data
+      restart({ name: name || file.name.replace(/\.json$/i, ''), config: { ...c, paper, activeSegTime: 0, activeTocoSegTime: 0 } })
+    })
+  }
+
+  // Los números se leen una vez por segundo, como en el monitor.
+  const shown = sim.samples[Math.floor((sim.samples.length - 1) / LIVE_HZ) * LIVE_HZ]
+  const caseOver = sim.clock >= duration * 60
+  const status = caseOver ? 'Caso terminado: sigue con los últimos valores'
+    : running ? 'En curso' : sim.clock > 0 ? 'En pausa' : 'Listo para iniciar'
+  const secondary = 'inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors'
+  const secondaryStyle = { borderColor: U.borderStrong, color: U.exportSecondaryText, background: U.cardBg }
+
+  return (
+    <div className="fixed inset-0 z-40 flex flex-col" role="dialog" aria-label="Simulación en vivo" style={{ background: U.appBg }}>
+      <div className="px-4 py-2.5 border-b flex items-center gap-5 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
+        <button className={secondary} style={secondaryStyle}
+          onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido en esta simulación. ¿Volver al editor?')) onExit() }}>
+          <ArrowLeft size={14} /> Volver al editor
+        </button>
+        <div className="min-w-0">
+          <p className="text-sm font-bold truncate" style={{ color: U.headerText }}>{scenario.name || 'Simulación en vivo'}</p>
+          <p className="text-[11px]" style={{ color: U.textMuted }}>{status} · caso de {duration} min</p>
+        </div>
+        <div className="ml-auto flex items-baseline gap-6 tabular-nums" style={{ color: U.headerText }}>
+          {[
+            { name: 'FCF', value: shown.fhr === null ? '---' : String(Math.round(shown.fhr)), unit: 'lpm', color: U.fhrText },
+            { name: 'TOCO', value: shown.tocoLost ? '---' : String(Math.round(shown.toco)), unit: 'mmHg', color: TOCO_COLOR },
+            { name: 'Tiempo', value: clockText(sim.clock), unit: '', color: U.headerText },
+          ].map(n => (
+            <div key={n.name} className="flex items-baseline gap-1.5">
+              <span className="text-[11px]" style={{ color: U.textMuted }}>{n.name}</span>
+              <span className="text-2xl font-bold leading-none text-right" style={{ color: n.color, minWidth: '1.8em' }}>{n.value}</span>
+              {n.unit && <span className="text-[11px]" style={{ color: U.textMuted }}>{n.unit}</span>}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 p-3">
+        <div ref={areaRef} className="w-full h-full flex items-center overflow-hidden">
+          <canvas ref={canvasRef} style={{ display: 'block', width: size.width, height: size.height, borderRadius: 8 }} />
+        </div>
+      </div>
+
+      <div className="px-4 py-2.5 border-t flex items-center gap-x-5 gap-y-2 shrink-0 flex-wrap" style={{ background: U.panelBg, borderColor: U.border }}>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setRunning(r => !r)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-white text-xs font-semibold transition-colors"
+            style={{ background: U.exportPrimaryBg, minWidth: 112 }}>
+            {running ? <><Pause size={14} /> Pausar</> : <><Play size={14} /> {sim.clock > 0 ? 'Continuar' : 'Iniciar'}</>}
+          </button>
+          <button className={secondary} style={secondaryStyle}
+            onClick={() => { if (mayDiscard('Se va a borrar lo ocurrido en esta simulación. ¿Reiniciar desde el minuto 0?')) restart(scenario) }}>
+            <RotateCcw size={14} /> Reiniciar
+          </button>
+        </div>
+        <Segmented label="Papel" value={cmPerMin} onChange={setCmPerMin} options={PAPER_SPEEDS.map(v => ({ value: v, label: `${v} cm/min` }))} />
+        <Segmented label="Avance del tiempo" value={rate} onChange={setRate} options={[1, 5, 10].map(v => ({ value: v, label: `${v}×` }))} />
+        <input ref={fileRef} type="file" accept=".json,application/json" className="hidden"
+          onChange={ev => {
+            const file = ev.target.files?.[0]
+            ev.target.value = ''
+            if (file) loadScenario(file)
+          }}
+        />
+        <button className={`${secondary} ml-auto`} style={secondaryStyle} onClick={() => fileRef.current?.click()}>
+          <FolderOpen size={14} /> Cargar escenario
+        </button>
+      </div>
+    </div>
+  )
+}
+
 // ── App ───────────────────────────────────────────────────
 let nextId = 1
 let nextTocoId = 1
@@ -2547,6 +2819,7 @@ export default function App() {
   const importInputRef = useRef<HTMLInputElement>(null)
   const [caseName, setCaseName] = useState('')
   const [showWelcome, setShowWelcome] = useState(true)
+  const [live, setLive] = useState<Scenario | null>(null) // caso con que se abrió la simulación en vivo
   type ManualTab = 'trazado' | 'accels' | 'decels' | 'contracciones'
   const [lastManualTab, setLastManualTab] = useState<ManualTab>('trazado')
   useEffect(() => { if (sidebarTab !== 'asistido') setLastManualTab(sidebarTab) }, [sidebarTab])
@@ -2821,6 +3094,7 @@ export default function App() {
         onImport={() => importInputRef.current?.click()}
       />
     )}
+    {live && <LiveScreen initial={live} onExit={() => setLive(null)} />}
     <div className="flex h-screen overflow-hidden" style={{ background: U.appBg }}>
 
       {/* ── SIDEBAR ── */}
@@ -3218,6 +3492,13 @@ export default function App() {
           <span className="ml-auto text-[11px] px-2.5 py-1 rounded-full border" style={{ borderColor: U.borderStrong, color: U.textMuted }}>
             clic en un elemento → editar · doble clic → nuevo tramo
           </span>
+          <button
+            onClick={() => setLive({ name: caseName, config: {
+              segments, accels, duration, decels, contractions, tocoSegments, engine, seed, cycling, paper, activeSegTime: 0, activeTocoSegTime: 0,
+            } })}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-white text-xs font-semibold whitespace-nowrap transition-colors"
+            style={{ background: U.exportPrimaryBg }}
+          ><Play size={13} /> Simulación en vivo</button>
         </div>
 
         {/* Canvas */}
